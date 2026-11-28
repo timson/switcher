@@ -96,18 +96,20 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
 
         // Load on-device neural word embeddings (instant in-process lookup where available).
         var loadedEmbeddings: [SupportedLanguage: NLEmbedding] = [:]
-        if let en = NLEmbedding.wordEmbedding(for: .english) { loadedEmbeddings[.english] = en }
-        if let ru = NLEmbedding.wordEmbedding(for: .russian) { loadedEmbeddings[.russian] = ru }
-        if let he = NLEmbedding.wordEmbedding(for: .hebrew) { loadedEmbeddings[.hebrew] = he }
+        for lang in SupportedLanguage.allCases {
+            if let emb = NLEmbedding.wordEmbedding(for: Self.nlLanguage(for: lang)) {
+                loadedEmbeddings[lang] = emb
+            }
+        }
 
         let nlRecognizer = NLLanguageRecognizer()
-        nlRecognizer.languageConstraints = [.english, .russian, .hebrew]
+        nlRecognizer.languageConstraints = SupportedLanguage.allCases.map(Self.nlLanguage(for:))
 
-        // Warm up AppleSpell XPC service for EN, RU, HE on a background check.
+        // Warm up AppleSpell XPC service for installed languages on a background check.
         let spellChecker = NSSpellChecker.shared
         let available = Set(spellChecker.availableLanguages)
 
-        for (langCode, sample) in [("en", "hello"), ("ru", "привет"), ("he", "תודה")] where available.contains(langCode) {
+        for (langCode, sample) in [("en", "hello"), ("ru", "привет"), ("he", "תודה"), ("uk", "привіт")] where available.contains(langCode) {
             _ = spellChecker.checkSpelling(
                 of: sample,
                 startingAt: 0,
@@ -279,13 +281,13 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
 
         recognizer.reset()
         recognizer.processString(phrase)
-        let hypotheses = recognizer.languageHypotheses(withMaximum: 5)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 8)
 
-        let enProb = hypotheses[.english] ?? 0.0
-        let ruProb = hypotheses[.russian] ?? 0.0
-        let heProb = hypotheses[.hebrew] ?? 0.0
         let targetProb = hypotheses[targetNL] ?? 0.0
-        let total = enProb + ruProb + heProb
+        var total = 0.0
+        for lang in SupportedLanguage.allCases {
+            total += hypotheses[Self.nlLanguage(for: lang)] ?? 0.0
+        }
 
         guard total > 0.05 else { return 0.0 }
         return targetProb / total
@@ -296,6 +298,12 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
         case .english: return .english
         case .russian: return .russian
         case .hebrew: return .hebrew
+        case .ukrainian: return .ukrainian
+        case .arabic: return .arabic
+        case .german: return .german
+        case .french: return .french
+        case .spanish: return .spanish
+        case .polish: return .polish
         }
     }
 

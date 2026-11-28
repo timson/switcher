@@ -1,17 +1,83 @@
 import Foundation
 import AppKit
 
-/// A single entry in the Phase 3 application exclusion list.
+/// Per-application switching behavior mode.
+public enum AppSwitchMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Normal auto-detection and retroactive correction.
+    case autoSwitch = "auto_switch"
+    /// Switches to English on focus AND keeps auto-switching active (great for Gemini/Codex CLI prompts in Terminal).
+    case forceEnglishWithAutoSwitch = "force_english_with_auto_switch"
+    /// Automatically switches to English when focused AND suspends automatic switching (manual hotkeys only).
+    case forceEnglishOnFocus = "force_english_on_focus"
+    /// Suspends automatic switching while keeping your current layout (manual hotkeys still work).
+    case suspendAutoSwitch = "suspend_auto_switch"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .autoSwitch: return "Auto-Switch"
+        case .forceEnglishWithAutoSwitch: return "Force EN + Auto-Switch"
+        case .forceEnglishOnFocus: return "Force EN (Manual)"
+        case .suspendAutoSwitch: return "Suspend Auto-Switch"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .autoSwitch: return "Auto"
+        case .forceEnglishWithAutoSwitch: return "EN + Auto"
+        case .forceEnglishOnFocus: return "Force EN"
+        case .suspendAutoSwitch: return "Suspended"
+        }
+    }
+
+    public var forcesEnglishOnFocus: Bool {
+        self == .forceEnglishOnFocus || self == .forceEnglishWithAutoSwitch
+    }
+
+    public var suspendsAutoSwitching: Bool {
+        self == .suspendAutoSwitch || self == .forceEnglishOnFocus
+    }
+}
+
+/// Per-application policy controlling switching mode AND optional allowed language subset
+/// (e.g., disallow Hebrew in Terminal while keeping EN + RU, or force EN on focus in IDEs).
 public struct ExcludedAppRule: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: String { bundleIdentifier }
     public let bundleIdentifier: String
     public var displayName: String
     public var isEnabled: Bool
+    public var mode: AppSwitchMode
+    /// Optional per-app language restriction. `nil` inherits global language settings.
+    public var allowedLanguages: [SupportedLanguage]?
 
-    public init(bundleIdentifier: String, displayName: String, isEnabled: Bool = true) {
+    public init(
+        bundleIdentifier: String,
+        displayName: String,
+        isEnabled: Bool = true,
+        mode: AppSwitchMode = .suspendAutoSwitch,
+        allowedLanguages: [SupportedLanguage]? = nil
+    ) {
         self.bundleIdentifier = bundleIdentifier
         self.displayName = displayName
         self.isEnabled = isEnabled
+        self.mode = mode
+        self.allowedLanguages = allowedLanguages
+    }
+
+    // Backwards-compatible decoding for rules saved prior to v0.5.0.
+    private enum CodingKeys: String, CodingKey {
+        case bundleIdentifier, displayName, isEnabled, mode, allowedLanguages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleIdentifier = try container.decode(String.self, forKey: .bundleIdentifier)
+        self.displayName = try container.decode(String.self, forKey: .displayName)
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.mode = try container.decodeIfPresent(AppSwitchMode.self, forKey: .mode) ?? .suspendAutoSwitch
+        self.allowedLanguages = try container.decodeIfPresent([SupportedLanguage].self, forKey: .allowedLanguages)
     }
 
     /// Matches either exact bundle ID or wildcard suffix (e.g., `com.jetbrains.*`).
@@ -29,24 +95,26 @@ public struct ExcludedAppRule: Identifiable, Codable, Equatable, Hashable, Senda
     }
 }
 
-/// Manages the application exclusion list (e.g., Terminals & IDEs where auto-switching is suspended)
+/// Manages per-application policies (Auto-Switch / Suspend / Force EN on Focus + per-app allowed languages)
 /// and tracks the currently active macOS application.
 @MainActor
 public final class AppExclusionManager: ObservableObject {
-    private static let storageKey = "switcher.excludedApps.v1"
+    private static let storageKeyV2 = "switcher.appPolicies.v2"
+    private static let storageKeyV1 = "switcher.excludedApps.v1"
 
-    /// Default developer tools & terminals excluded from automatic layout switching.
+    /// Default programmer/DevOps policies: Terminals & IDEs force English on focus and restrict
+    /// allowed layouts to English + Russian (omitting Hebrew inside Terminals/IDEs by default).
     public static let defaultRules: [ExcludedAppRule] = [
-        ExcludedAppRule(bundleIdentifier: "com.apple.Terminal", displayName: "Terminal"),
-        ExcludedAppRule(bundleIdentifier: "com.googlecode.iterm2", displayName: "iTerm2"),
-        ExcludedAppRule(bundleIdentifier: "dev.warp.Warp-Stable", displayName: "Warp"),
-        ExcludedAppRule(bundleIdentifier: "net.kovidgoyal.kitty", displayName: "kitty"),
-        ExcludedAppRule(bundleIdentifier: "com.github.wez.wezterm", displayName: "WezTerm"),
-        ExcludedAppRule(bundleIdentifier: "com.mitchellh.ghostty", displayName: "Ghostty"),
-        ExcludedAppRule(bundleIdentifier: "com.microsoft.VSCode", displayName: "Visual Studio Code"),
-        ExcludedAppRule(bundleIdentifier: "com.todesktop.230313mzl4w4u92", displayName: "Cursor"),
-        ExcludedAppRule(bundleIdentifier: "com.apple.dt.Xcode", displayName: "Xcode"),
-        ExcludedAppRule(bundleIdentifier: "com.jetbrains.*", displayName: "JetBrains IDEs")
+        ExcludedAppRule(bundleIdentifier: "com.apple.Terminal", displayName: "Terminal", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.googlecode.iterm2", displayName: "iTerm2", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "dev.warp.Warp-Stable", displayName: "Warp", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "net.kovidgoyal.kitty", displayName: "kitty", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.github.wez.wezterm", displayName: "WezTerm", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.mitchellh.ghostty", displayName: "Ghostty", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.microsoft.VSCode", displayName: "Visual Studio Code", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.todesktop.230313mzl4w4u92", displayName: "Cursor", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.apple.dt.Xcode", displayName: "Xcode", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "com.jetbrains.*", displayName: "JetBrains IDEs", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian])
     ]
 
     @Published public private(set) var rules: [ExcludedAppRule]
@@ -57,28 +125,77 @@ public final class AppExclusionManager: ObservableObject {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
+        if let data = defaults.data(forKey: Self.storageKeyV2),
            let decoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: data),
            !decoded.isEmpty {
             self.rules = decoded
+        } else if let legacyData = defaults.data(forKey: Self.storageKeyV1),
+                  let legacyDecoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: legacyData),
+                  !legacyDecoded.isEmpty {
+            self.rules = legacyDecoded
         } else {
             self.rules = Self.defaultRules
         }
         refreshFrontmostApp()
     }
 
-    /// True if the current frontmost app matches an enabled exclusion rule.
-    public var isFrontmostAppExcluded: Bool {
-        guard let bundleID = frontmostBundleID else { return false }
-        return isExcluded(bundleIdentifier: bundleID)
+    /// Matching enabled policy rule for `bundleIdentifier`, if any.
+    public func activeRule(for bundleIdentifier: String) -> ExcludedAppRule? {
+        rules.first { $0.matches(bundleIdentifier: bundleIdentifier) }
     }
 
+    /// Matching enabled policy rule for the current frontmost application.
+    public var frontmostRule: ExcludedAppRule? {
+        guard let bundleID = frontmostBundleID else { return nil }
+        return activeRule(for: bundleID)
+    }
+
+    /// Active switching mode for the current frontmost application.
+    public var frontmostSwitchMode: AppSwitchMode {
+        frontmostRule?.mode ?? .autoSwitch
+    }
+
+    /// True if auto-switching is suspended in the current frontmost application.
+    public var isFrontmostAppExcluded: Bool {
+        frontmostSwitchMode.suspendsAutoSwitching
+    }
+
+    /// True if `bundleIdentifier` has an active policy suspending auto-switching.
     public func isExcluded(bundleIdentifier: String) -> Bool {
-        rules.contains { $0.matches(bundleIdentifier: bundleIdentifier) }
+        activeRule(for: bundleIdentifier)?.mode.suspendsAutoSwitching ?? false
+    }
+
+    /// Effective languages available for manual cycling (`⌥ Space` / `⌘ ⇧ Z`) in the current app.
+    public func effectiveCycleLanguages(
+        globalCycle: [SupportedLanguage],
+        installed: [SupportedLanguage]
+    ) -> [SupportedLanguage] {
+        let installedSet = Set(installed)
+        if let appOverride = frontmostRule?.allowedLanguages, !appOverride.isEmpty {
+            let filtered = appOverride.filter { installedSet.contains($0) }
+            if !filtered.isEmpty {
+                return filtered
+            }
+        }
+        let globalFiltered = globalCycle.filter { installedSet.contains($0) }
+        return globalFiltered.isEmpty ? installed : globalFiltered
+    }
+
+    /// Effective languages eligible for **automatic** layout switching in the current app.
+    public func effectiveAutoSwitchLanguages(
+        globalAutoSwitch: [SupportedLanguage],
+        installed: [SupportedLanguage]
+    ) -> [SupportedLanguage] {
+        let installedSet = Set(installed)
+        var base = globalAutoSwitch.filter { installedSet.contains($0) }
+        if let appOverride = frontmostRule?.allowedLanguages, !appOverride.isEmpty {
+            let appSet = Set(appOverride)
+            base = base.filter { appSet.contains($0) }
+        }
+        return base
     }
 
     public func updateFrontmostApplication(bundleIdentifier: String?, localizedName: String?) {
-        // Ignore Switcher itself so clicking the menu bar keeps the real target app visible.
         if bundleIdentifier == Bundle.main.bundleIdentifier || bundleIdentifier == "com.switcher.app" {
             return
         }
@@ -94,14 +211,28 @@ public final class AppExclusionManager: ObservableObject {
         )
     }
 
-    public func addRule(bundleIdentifier: String, displayName: String) {
+    public func addRule(
+        bundleIdentifier: String,
+        displayName: String,
+        mode: AppSwitchMode = .suspendAutoSwitch,
+        allowedLanguages: [SupportedLanguage]? = nil
+    ) {
         let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let idx = rules.firstIndex(where: { $0.bundleIdentifier.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             rules[idx].isEnabled = true
+            rules[idx].mode = mode
+            if let allowedLanguages {
+                rules[idx].allowedLanguages = allowedLanguages
+            }
         } else {
             let label = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            rules.append(ExcludedAppRule(bundleIdentifier: trimmed, displayName: label.isEmpty ? trimmed : label))
+            rules.append(ExcludedAppRule(
+                bundleIdentifier: trimmed,
+                displayName: label.isEmpty ? trimmed : label,
+                mode: mode,
+                allowedLanguages: allowedLanguages
+            ))
         }
         persist()
     }
@@ -117,6 +248,39 @@ public final class AppExclusionManager: ObservableObject {
         persist()
     }
 
+    public func setRuleMode(bundleIdentifier: String, mode: AppSwitchMode) {
+        guard let idx = rules.firstIndex(where: { $0.bundleIdentifier == bundleIdentifier }) else { return }
+        rules[idx].mode = mode
+        persist()
+    }
+
+    public func setAllowedLanguages(_ languages: [SupportedLanguage]?, for bundleIdentifier: String) {
+        guard let idx = rules.firstIndex(where: { $0.bundleIdentifier == bundleIdentifier }) else { return }
+        rules[idx].allowedLanguages = languages
+        persist()
+    }
+
+    /// Toggles a single language in a rule's per-app allowed language list (creating an explicit
+    /// override from `availablePool` if the rule was previously inheriting global languages).
+    public func toggleLanguage(
+        _ language: SupportedLanguage,
+        for bundleIdentifier: String,
+        availablePool: [SupportedLanguage]
+    ) {
+        guard let idx = rules.firstIndex(where: { $0.bundleIdentifier == bundleIdentifier }) else { return }
+        var current = rules[idx].allowedLanguages ?? availablePool
+        if current.contains(language) {
+            guard current.count > 1 else { return } // Keep at least 1 language per app
+            current.removeAll { $0 == language }
+        } else {
+            var next = Set(current)
+            next.insert(language)
+            current = SupportedLanguage.allCases.filter { next.contains($0) }
+        }
+        rules[idx].allowedLanguages = current
+        persist()
+    }
+
     public func toggleExclusionForFrontmostApp() {
         guard let bundleID = frontmostBundleID else { return }
         if isExcluded(bundleIdentifier: bundleID) {
@@ -128,7 +292,7 @@ public final class AppExclusionManager: ObservableObject {
                 persist()
             }
         } else {
-            addRule(bundleIdentifier: bundleID, displayName: frontmostAppName ?? bundleID)
+            addRule(bundleIdentifier: bundleID, displayName: frontmostAppName ?? bundleID, mode: .suspendAutoSwitch)
         }
     }
 
@@ -137,7 +301,6 @@ public final class AppExclusionManager: ObservableObject {
         persist()
     }
 
-    /// Lists currently running regular user apps (excluding Switcher) for one-click adding in Preferences.
     public func runningUserApps() -> [(bundleID: String, name: String)] {
         NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }
@@ -150,7 +313,7 @@ public final class AppExclusionManager: ObservableObject {
 
     private func persist() {
         if let encoded = try? JSONEncoder().encode(rules) {
-            defaults.set(encoded, forKey: Self.storageKey)
+            defaults.set(encoded, forKey: Self.storageKeyV2)
         }
     }
 }

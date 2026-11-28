@@ -2,6 +2,16 @@
 
 All notable changes to **Switcher** are documented in this file.
 
+## [0.5.0] - 2026-11-28
+
+### Added
+- **Separate Manual Cycle vs. Auto-Switch Languages:** Per-language `Cycle` and `Auto` toggles in Preferences. Auto-switch now defaults to **English ↔ Russian** only, keeping Hebrew (and additional layouts) in manual cycling unless opted in.
+- **Extensible Multi-Language Support:** Automatically surfaces additional macOS layouts once enabled in Keyboard Settings (**Ukrainian `UK`**, **Arabic `AR`**, **German `DE`**, **French `FR`**, **Spanish `ES`**, **Polish `PL`**) backed by `UCKeyTranslate`, `NSSpellChecker`, and `NLLanguageRecognizer`.
+- **Per-Application Policies (Mode + Allowed Languages):** Each app now supports **Auto-Switch**, **Suspend Auto-Switch**, or **Force EN on Focus** plus per-app allowed language chips (default Terminals & IDEs force `EN` on focus and disallow Hebrew, fully editable in the menu bar popover and Preferences).
+- **DevOps & Programmer Shield:** Expanded CLI/SRE tool whitelist (`kubectl`, `helm`, `terraform`, `ansible`, `systemctl`, `jq`, `rg`, `psql`, `nginx`, etc.), `kebab-case` / `key=value` / `ns::sym` / CLI flag guards, and inline Markdown backtick (`` `...` ``) awareness.
+- **Multi-Word Selected Text Conversion:** Highlighting a mistyped sentence and pressing `⌘ ⇧ Z` reads the selection via Accessibility (`kAXSelectedTextAttribute`) and converts the whole selection across layouts.
+- **Launch at Login:** Native macOS `SMAppService.mainApp` toggle in Preferences.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

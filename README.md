@@ -17,9 +17,10 @@ A lightweight, native macOS 14+ menu bar utility written in Swift (`SwiftUI` + `
 - **Retroactive Last-Word Correction & Quick Undo:**
   - Automatically replaces mistyped words on `Space`, `Return` (before sending in chat apps!), `Tab`, or punctuation, and supports manual **Convert Last Word** (`⌘ ⇧ Z`) even for 1–2 letter words.
   - Press **`Backspace`** immediately after an auto-correction (or **`⌃ ⌥ Z`**) to revert and ignore the word. Undoing a word twice permanently learns never to switch it; manually converting a word twice teaches Switcher to auto-convert it.
-- **App Exclusions & Per-App Layout Memory:**
-  - Automatically suspends auto-switching inside Terminals & IDEs (`Terminal`, `iTerm2`, `Warp`, `kitty`, `WezTerm`, `Ghostty`, `VS Code`, `Cursor`, `Xcode`, `JetBrains IDEs`), with one-click toggle in the menu bar popover.
-  - Optional per-app remembered keyboard layout restoration.
+- **Per-App Policies & Language Control:**
+  - Independent **Manual Cycle** vs. **Auto-Switch** toggles per language (auto-switch defaults to **EN ↔ RU**, keeping **HE** and additional installed macOS layouts — `UK`, `AR`, `DE`, `FR`, `ES`, `PL` — in manual cycling until opted in).
+  - 3-mode per-application rules (**Auto-Switch**, **Suspend Auto-Switch**, **Force EN on Focus**) plus **per-app allowed languages** (e.g., Terminals & IDEs force `EN` on focus and exclude Hebrew by default — customizable per app right from the menu bar popover).
+  - DevOps/CLI pattern shield (`kubectl`, `terraform`, `kebab-case`, flags, inline Markdown `` `backticks` ``), multi-word highlighted text conversion (`⌘ ⇧ Z`), Launch at Login, and optional per-app remembered layout restoration.
 - **Privacy First:**
   - 100% offline — zero network requests, zero telemetry, zero keystroke logging to disk.
   - Password boxes and Secure Input fields (`IsSecureEventInputEnabled()`) are strictly ignored and immediately wipe the in-memory buffer.

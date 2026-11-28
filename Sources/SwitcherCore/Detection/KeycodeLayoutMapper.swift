@@ -18,9 +18,12 @@ public enum StaticLayoutProfile: String, CaseIterable, Sendable {
 
     public static func defaultProfile(for language: SupportedLanguage) -> StaticLayoutProfile {
         switch language {
-        case .english: return .englishUS
-        case .russian: return .russianStandard
-        case .hebrew: return .hebrewStandard
+        case .english, .german, .french, .spanish, .polish:
+            return .englishUS
+        case .russian, .ukrainian:
+            return .russianStandard
+        case .hebrew, .arabic:
+            return .hebrewStandard
         }
     }
 
@@ -28,11 +31,11 @@ public enum StaticLayoutProfile: String, CaseIterable, Sendable {
     public static func profile(forSourceID sourceID: String, language: SupportedLanguage) -> StaticLayoutProfile {
         let lower = sourceID.lowercased()
         switch language {
-        case .english:
+        case .english, .german, .french, .spanish, .polish:
             return .englishUS
-        case .russian:
+        case .russian, .ukrainian:
             return lower.contains("phonetic") ? .russianPhonetic : .russianStandard
-        case .hebrew:
+        case .hebrew, .arabic:
             return .hebrewStandard
         }
     }
@@ -187,6 +190,50 @@ public struct KeycodeLayoutMapper: Sendable {
             projected[lang] = project(entries, to: lang)
         }
         return projected
+    }
+
+    /// Projects a whole text string (e.g. a user-highlighted multi-word sentence) from `sourceLanguage`
+    /// into `targetLanguage` by reverse-mapping each character's physical keycode via the active layout maps.
+    public func convertText(
+        _ text: String,
+        from sourceLanguage: SupportedLanguage,
+        to targetLanguage: SupportedLanguage
+    ) -> String {
+        guard sourceLanguage != targetLanguage, !text.isEmpty else { return text }
+
+        // Build reverse lookup: produced character -> (keyCode, shifted) for `sourceLanguage`.
+        let ansiKeyCodes: [UInt16] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17,
+            18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+            33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 50
+        ]
+        var reverseMap: [String: (UInt16, Bool)] = [:]
+        reverseMap.reserveCapacity(ansiKeyCodes.count * 2)
+
+        for shifted in [false, true] {
+            let mods: KeyModifierFlags = shifted ? [.shift] : []
+            for code in ansiKeyCodes {
+                let probe = KeystrokeEntry(keyCode: code, modifiers: mods, character: "")
+                let produced = project([probe], to: sourceLanguage)
+                if !produced.isEmpty, reverseMap[produced] == nil {
+                    reverseMap[produced] = (code, shifted)
+                }
+            }
+        }
+
+        var output = ""
+        output.reserveCapacity(text.count)
+
+        for ch in text {
+            let s = String(ch)
+            if let (code, shifted) = reverseMap[s] {
+                let entry = KeystrokeEntry(keyCode: code, modifiers: shifted ? [.shift] : [], character: s)
+                output.append(project([entry], to: targetLanguage))
+            } else {
+                output.append(ch)
+            }
+        }
+        return output
     }
 
     // MARK: - Private Translation

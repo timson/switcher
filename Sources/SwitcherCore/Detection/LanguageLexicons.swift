@@ -3,18 +3,32 @@ import Foundation
 /// Compact offline high-frequency lexicons for English, Russian, and Hebrew,
 /// plus a technical/developer whitelist to prevent false positives on code tokens and acronyms.
 public enum LanguageLexicons {
-    /// Technical commands, acronyms, and slang that should remain English and never trigger auto-switching.
+    /// Technical commands, DevOps tools, acronyms, and slang that should remain English and never trigger auto-switching.
     public static let englishTechnicalWhitelist: Set<String> = [
-        "git", "ssh", "scp", "ftp", "http", "https", "url", "uri", "api", "sdk", "cli", "gui", "ide",
-        "json", "yaml", "yml", "xml", "html", "css", "scss", "sql", "csv", "svg", "png", "jpg", "jpeg",
-        "pdf", "zip", "tar", "dmg", "pkg", "app", "exe", "bin", "src", "lib", "dev", "prod", "env",
-        "npm", "npx", "yarn", "pnpm", "pip", "brew", "apt", "sudo", "grep", "awk", "sed", "curl", "wget",
-        "vim", "nvim", "zsh", "bash", "tmux", "ssh", "gpg", "tls", "ssl", "tcp", "udp", "dns", "vpn",
-        "jwt", "oauth", "uuid", "utf", "ascii", "regex", "cron", "grpc", "rest", "graphql", "wasm",
-        "cpu", "gpu", "ram", "ssd", "hdd", "usb", "mac", "macos", "ios", "ipad", "xcode", "swift",
-        "rust", "golang", "python", "node", "react", "vue", "docker", "k8s", "helm", "aws", "gcp",
-        "llm", "gpt", "mcp", "rag", "ml", "ai", "ui", "ux", "qa", "ci", "cd", "pr", "mr", "wip",
-        "todo", "fixme", "bug", "feat", "docs", "test", "spec", "lint", "fmt", "diff", "log", "tmp",
+        // Core dev, web & protocols
+        "git", "ssh", "scp", "ftp", "sftp", "http", "https", "url", "uri", "api", "sdk", "cli", "gui", "ide",
+        "json", "yaml", "yml", "xml", "html", "css", "scss", "sql", "csv", "svg", "png", "jpg", "jpeg", "webp",
+        "pdf", "zip", "tar", "gz", "dmg", "pkg", "app", "exe", "bin", "src", "lib", "dev", "prod", "stg", "env",
+        "npm", "npx", "yarn", "pnpm", "bun", "deno", "pip", "uv", "poetry", "brew", "apt", "dnf", "yum", "apk",
+        "sudo", "grep", "rg", "fd", "fzf", "awk", "sed", "jq", "yq", "curl", "wget", "vim", "nvim", "nano",
+        "zsh", "bash", "fish", "tmux", "screen", "gpg", "tls", "ssl", "tcp", "udp", "dns", "vpn", "mtu", "bgp",
+        "jwt", "oauth", "oidc", "saml", "uuid", "ulid", "utf", "ascii", "regex", "cron", "grpc", "rest", "graphql", "wasm",
+        "cpu", "gpu", "npu", "ram", "ssd", "nvme", "hdd", "usb", "mac", "macos", "ios", "ipad", "xcode", "swift",
+        "rust", "rustc", "cargo", "golang", "python", "pytest", "node", "react", "vue", "svelte", "vite", "esbuild",
+        // DevOps, containers, cloud & SRE
+        "docker", "podman", "k8s", "k3s", "k9s", "kubectl", "helm", "minikube", "kind", "argo", "argocd", "flux",
+        "istio", "cilium", "envoy", "nginx", "caddy", "haproxy", "traefik", "terraform", "tofu", "pulumi", "ansible",
+        "vagrant", "packer", "vault", "consul", "nomad", "prometheus", "grafana", "loki", "tempo", "jaeger", "otel",
+        "kafka", "nats", "rabbitmq", "redis", "memcached", "psql", "postgres", "mysql", "sqlite", "mongosh", "etcd",
+        "aws", "gcp", "azure", "eks", "ecs", "ec2", "rds", "iam", "vpc", "alb", "nlb", "cdn", "waf", "kms", "sqs", "sns", "s3",
+        "systemctl", "journalctl", "iptables", "nftables", "netstat", "lsof", "tcpdump", "dig", "nslookup", "mtr",
+        "openssl", "certbot", "rsync", "chmod", "chown", "chgrp", "xargs", "htop", "btop", "bat", "tldr",
+        "ls", "cd", "pwd", "cat", "rm", "mv", "cp", "mkdir", "rmdir", "touch", "ps", "pkill", "pgrep", "df", "du",
+        "gh", "glab", "mvn", "gradle", "cmake", "ninja", "bazel", "mise", "asdf", "nix", "nixos",
+        // AI / CLI agents / workflows / chat abbreviations
+        "llm", "gpt", "mcp", "rag", "ml", "ai", "gemini", "codex", "claude", "aider", "copilot", "agy",
+        "ui", "ux", "qa", "ci", "cd", "pr", "mr", "wip", "rfc", "adr", "sre", "sla", "slo",
+        "todo", "fixme", "bug", "feat", "docs", "test", "spec", "lint", "fmt", "diff", "log", "tmp", "var", "etc", "opt",
         "ok", "okay", "lol", "omg", "btw", "fyi", "asap", "tbd", "eta", "idk", "imo", "imho", "tbh",
         "thx", "ty", "pls", "plz", "brb", "afk", "lgtm", "ack", "nack", "ping", "pong", "sync", "async"
     ]
@@ -37,8 +51,24 @@ public enum LanguageLexicons {
             return russianWords.contains(lower)
         case .hebrew:
             return hebrewWords.contains(lower)
+        case .ukrainian:
+            return ukrainianWords.contains(lower)
+        case .arabic, .german, .french, .spanish, .polish:
+            // Delegated to macOS 100K+ NSSpellChecker & Apple NaturalLanguage oracle.
+            return false
         }
     }
+
+    /// High-frequency Ukrainian words (distinguished from Russian by і/ї/є/ґ & core vocabulary).
+    public static let ukrainianWords: Set<String> = Set("""
+    привіт вітаю дякую будь ласка добре так ні що це як коли чому де хто можна потрібно зараз
+    сьогодні завтра вчора робота час людина люди дім день рік тиждень місяць також тільки дуже
+    просто потім якщо або але для мене тебе нього тут там вже ще все так ось куди звідки бувай
+    доброго ранку вечора ночі справа справи чудово гаразд зрозуміло звісно напевно здається думаю
+    знаю хочу можу треба має варто давайте давай скажи розкажи покажи допоможи почекай хвилинку
+    повідомлення лист пошта дзвінок телефон комп'ютер сервер дані система оновлення помилка проблема
+    рішення відповідь питання ідея план список ім'я місце книга музика фільм гра гроші ціна швидко
+    """.split(separator: " ").map(String.init))
 
     // MARK: - Curated Offline Word Lists
 

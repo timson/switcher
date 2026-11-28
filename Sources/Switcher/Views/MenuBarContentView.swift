@@ -91,6 +91,8 @@ struct MenuBarContentView: View {
         if !controller.isAccessibilityGranted { return .orange }
         if controller.isSecureInputActive { return .blue }
         if controller.isPaused { return .yellow }
+        if controller.frontmostSwitchMode == .forceEnglishWithAutoSwitch { return .teal }
+        if controller.frontmostSwitchMode == .forceEnglishOnFocus { return .indigo }
         if controller.isFrontmostAppExcluded { return .gray }
         return controller.isMonitoringActive ? .green : .red
     }
@@ -99,16 +101,19 @@ struct MenuBarContentView: View {
         if !controller.isAccessibilityGranted { return "No Access" }
         if controller.isSecureInputActive { return "Secure Input" }
         if controller.isPaused { return "Paused" }
-        if controller.isFrontmostAppExcluded { return "Excluded App" }
+        if controller.frontmostSwitchMode == .forceEnglishWithAutoSwitch { return "EN + Auto" }
+        if controller.frontmostSwitchMode == .forceEnglishOnFocus { return "Force EN" }
+        if controller.isFrontmostAppExcluded { return "Suspended" }
         return controller.isMonitoringActive ? "Active" : "Stopped"
     }
 
     private var layoutSwitcherSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                ForEach(SupportedLanguage.allCases) { language in
+                ForEach(controller.visibleLanguages) { language in
                     let isSelected = controller.currentLanguage == language
                     let isInstalled = !(controller.inputSources.sourcesByLanguage[language] ?? []).isEmpty
+                    let isAllowedHere = controller.isLanguageAllowedInFrontmostApp(language)
 
                     Button {
                         controller.selectLanguage(language)
@@ -127,10 +132,14 @@ struct MenuBarContentView: View {
                                 .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
                         )
                         .foregroundStyle(isSelected ? Color.white : (isInstalled ? Color.primary : Color.secondary))
-                        .opacity(isInstalled ? 1.0 : 0.55)
+                        .opacity(isInstalled ? (isAllowedHere ? 1.0 : 0.45) : 0.35)
                     }
                     .buttonStyle(.plain)
-                    .help(isInstalled ? "Switch to \(language.displayName)" : "\(language.displayName) layout is not enabled in macOS Keyboard Settings")
+                    .help(
+                        !isInstalled
+                            ? "\(language.displayName) layout is not enabled in macOS Keyboard Settings"
+                            : (isAllowedHere ? "Switch to \(language.displayName)" : "\(language.displayName) is disabled for \(controller.frontmostAppName ?? "this app")")
+                    )
                 }
             }
 
@@ -176,27 +185,61 @@ struct MenuBarContentView: View {
             }
 
             if let appName = controller.frontmostAppName {
-                Button {
-                    controller.toggleExclusionForFrontmostApp()
-                } label: {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Image(systemName: controller.isFrontmostAppExcluded ? "checkmark.circle.fill" : "nosign")
-                            .foregroundStyle(controller.isFrontmostAppExcluded ? .green : .secondary)
-                        Text(controller.isFrontmostAppExcluded ? "Re-enable in \(appName)" : "Exclude \(appName)")
-                            .font(.system(size: 11))
+                        Text(appName)
+                            .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
                         Spacer()
-                        if controller.isFrontmostAppExcluded {
-                            Text("Excluded")
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.secondary)
+                        Menu {
+                            ForEach(AppSwitchMode.allCases) { mode in
+                                Button {
+                                    controller.setFrontmostAppMode(mode)
+                                } label: {
+                                    HStack {
+                                        Text(mode.title)
+                                        if controller.frontmostSwitchMode == mode {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(controller.frontmostSwitchMode.shortBadge)
+                                .font(.system(size: 10, weight: .medium))
                         }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
+
+                    HStack(spacing: 4) {
+                        Text("Languages:")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        ForEach(controller.visibleLanguages) { lang in
+                            let allowed = controller.isLanguageAllowedInFrontmostApp(lang)
+                            Button {
+                                controller.toggleLanguageForFrontmostApp(lang)
+                            } label: {
+                                Text(lang.badge)
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .fill(allowed ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10))
+                                    )
+                                    .foregroundStyle(allowed ? Color.accentColor : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(allowed ? "Disable \(lang.displayName) in \(appName)" : "Allow \(lang.displayName) in \(appName)")
+                        }
+                        Spacer()
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
             }
 
             if controller.canUndoLastAutoSwitch {
@@ -243,13 +286,17 @@ struct MenuBarContentView: View {
         if !controller.settings.isAutoSwitchEnabled {
             return "Auto-detect disabled in Preferences"
         }
+        if controller.frontmostSwitchMode == .forceEnglishOnFocus, let appName = controller.frontmostAppName {
+            return "Force EN in \(appName) (auto-switch paused)"
+        }
         if controller.isFrontmostAppExcluded, let appName = controller.frontmostAppName {
-            return "Suspended in \(appName) (excluded app)"
+            return "Suspended in \(appName)"
         }
+        let autoBadges = controller.settings.autoSwitchLanguages.map(\.badge).joined(separator: " ↔ ")
         if controller.settings.isRetroactiveAutoCorrectEnabled {
-            return "Auto-corrects mistyped words (\(controller.settings.convertLastWordHotkey.shortLabel))"
+            return "Auto-correct (\(autoBadges)) · \(controller.settings.convertLastWordHotkey.shortLabel)"
         }
-        return "Auto-switches layout on word boundary"
+        return "Auto-switch (\(autoBadges))"
     }
 
     private var bufferDiagnosticsSection: some View {

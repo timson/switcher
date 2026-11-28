@@ -552,7 +552,13 @@ public struct LanguageDetector: Sendable {
             }
             return nil
 
-        case .english:
+        case .ukrainian:
+            if let first = lowerChars.first, first == "ь" {
+                return "Illegal Ukrainian initial 'ь'"
+            }
+            return nil
+
+        case .english, .arabic, .german, .french, .spanish, .polish:
             return nil
         }
     }
@@ -587,6 +593,14 @@ public struct LanguageDetector: Sendable {
                 }
             }
 
+        case .ukrainian:
+            if !isDictionaryMatch && chars.count >= 4 {
+                let vowels: Set<Character> = ["а", "е", "є", "и", "і", "ї", "о", "у", "ю", "я"]
+                if !chars.contains(where: { vowels.contains($0) }) {
+                    adjustment -= 1.85
+                }
+            }
+
         case .hebrew:
             if !isDictionaryMatch, let last = chars.last {
                 let nonFinalCounterparts: Set<Character> = ["כ", "מ", "נ", "פ", "צ"]
@@ -594,6 +608,9 @@ public struct LanguageDetector: Sendable {
                     adjustment -= 0.95
                 }
             }
+
+        case .arabic, .german, .french, .spanish, .polish:
+            break
         }
 
         return adjustment
@@ -608,31 +625,44 @@ public struct LanguageDetector: Sendable {
         case .english:
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
         case .russian:
+            // Cyrillic А-Я, а-я, Ё (0x0401), ё (0x0451)
             return (v >= 0x0410 && v <= 0x044F) || v == 0x0401 || v == 0x0451
+        case .ukrainian:
+            // Cyrillic minus ъ/ы/э/ё plus Ukrainian і/ї/є/ґ (and uppercase forms)
+            let ukrainianExtras: Set<UInt32> = [0x0404, 0x0454, 0x0406, 0x0456, 0x0407, 0x0457, 0x0490, 0x0491]
+            let russianOnly: Set<UInt32> = [0x042A, 0x044A, 0x042B, 0x044B, 0x042D, 0x044D, 0x0401, 0x0451]
+            if russianOnly.contains(v) { return false }
+            return (v >= 0x0410 && v <= 0x044F) || ukrainianExtras.contains(v)
         case .hebrew:
             return v >= 0x05D0 && v <= 0x05EA
+        case .arabic:
+            return (v >= 0x0621 && v <= 0x064A) || v == 0x0671 || v == 0x06CC
+        case .german, .french, .spanish, .polish:
+            return ch.isLetter && (v < 0x0250) // Basic Latin + Latin-1 Supplement + Latin Extended-A
         }
     }
 
-    /// Comprehensive false-alarm filter for non-prose tokens:
-    /// URLs, domains, file extensions, paths, emails, mentions, hashtags, CLI flags,
-    /// digits, camelCase, ALL-CAPS acronyms (when Shift-typed, not CapsLock), and laughter/mash.
+    /// Comprehensive false-alarm filter for non-prose & DevOps tokens:
+    /// URLs, domains, file extensions, paths, emails, mentions, hashtags, CLI flags (`-rf`, `--all`),
+    /// `key=value`, `ns::sym`, `kebab-case`, inline backticks, digits, camelCase, Shift-acronyms, and laughter.
     private func nonProseSkipReason(
         entries: [KeystrokeEntry],
         originalText: String,
         currentLanguage: SupportedLanguage?
     ) -> String? {
-        if originalText.contains("@") || originalText.contains("_") || originalText.contains("://") {
-            return "Technical / email / URL token"
+        if originalText.contains("@") || originalText.contains("_") || originalText.contains("://")
+            || originalText.contains("::") || originalText.contains("->") || originalText.contains("=") {
+            return "Technical / DevOps / code token"
         }
-        if originalText.hasPrefix("#") || originalText.hasPrefix("$") || originalText.hasPrefix("--") {
-            return "Hashtag / variable / CLI flag"
+        if originalText.hasPrefix("#") || originalText.hasPrefix("$") || originalText.hasPrefix("-")
+            || originalText.hasPrefix("`") || originalText.hasSuffix("`") {
+            return "CLI flag / variable / inline code"
         }
         if originalText.unicodeScalars.contains(where: { $0.value >= 0x30 && $0.value <= 0x39 }) {
             return "Numeric / alphanumeric token"
         }
 
-        // Domains & file extensions (e.g., `github.com`, `Package.swift`, `index.tsx`, `README.md`).
+        // Domains, file extensions, paths, and DevOps kebab-case identifiers (e.g. `kube-system`, `my-app-prod`).
         if currentLanguage == .english || currentLanguage == nil {
             let lower = originalText.lowercased()
             if lower.hasPrefix("www.") {
@@ -644,11 +674,19 @@ public struct LanguageDetector: Sendable {
                     return "Domain or filename (.\(ext))"
                 }
             }
-            // Unix / URL slash paths (e.g., `src/app`, `/usr/bin`)
             if let slashIdx = lower.firstIndex(of: "/"),
                slashIdx > lower.startIndex,
                lower.index(after: slashIdx) < lower.endIndex {
                 return "Path token"
+            }
+            // Multi-segment kebab-case (`my-service-prod`) or DevOps prefix (`kube-system`, `docker-compose`).
+            let hyphenParts = lower.split(separator: "-")
+            if hyphenParts.count >= 3 {
+                return "kebab-case identifier"
+            }
+            if hyphenParts.count == 2,
+               hyphenParts.contains(where: { LanguageLexicons.englishTechnicalWhitelist.contains(String($0)) || $0 == "kube" || $0 == "prod" || $0 == "staging" }) {
+                return "DevOps kebab-case identifier"
             }
         }
 

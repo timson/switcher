@@ -34,9 +34,13 @@ public final class NGramScorer: Sendable {
     }
 
     /// Returns a normalized per-character log-likelihood score for `word` in `language`.
-    /// Higher (less negative / more positive) values indicate stronger match to the language's phonotactics.
+    /// For languages without custom seed tables (e.g., UK, AR, DE, FR, ES, PL), returns a neutral
+    /// baseline so macOS `NSSpellChecker` + Apple `NLLanguageRecognizer` drive scoring accurately.
     public func score(_ word: String, for language: SupportedLanguage) -> Double {
-        guard let model = models[language], !word.isEmpty else { return -10.0 }
+        guard !word.isEmpty else { return -10.0 }
+        guard let model = models[language] else {
+            return -0.65
+        }
         let normalized = word.lowercased()
         let chars = Array("^" + normalized + "$")
         guard chars.count >= 3 else { return -5.0 }

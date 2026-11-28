@@ -58,6 +58,14 @@ struct PreferencesView: View {
                     .foregroundStyle(controller.isMonitoringActive ? .green : .secondary)
                     .font(.system(.body, design: .monospaced))
             }
+
+            Toggle(
+                "Launch Switcher at Login",
+                isOn: Binding(
+                    get: { controller.launchAtLogin },
+                    set: { controller.launchAtLogin = $0 }
+                )
+            )
         }
     }
 
@@ -296,32 +304,84 @@ struct PreferencesView: View {
     }
 
     private var exclusionsSection: some View {
-        Section("Excluded Applications (Auto-Switch Suspended)") {
+        Section("Per-Application Policies (Mode & Allowed Languages)") {
             ForEach(controller.exclusions.rules) { rule in
-                HStack {
-                    Toggle(isOn: Binding(
-                        get: { rule.isEnabled },
-                        set: { controller.exclusions.setRuleEnabled(bundleIdentifier: rule.bundleIdentifier, enabled: $0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(rule.displayName)
-                            Text(rule.bundleIdentifier)
-                                .font(.caption2)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Toggle(isOn: Binding(
+                            get: { rule.isEnabled },
+                            set: { controller.exclusions.setRuleEnabled(bundleIdentifier: rule.bundleIdentifier, enabled: $0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(rule.displayName)
+                                Text(rule.bundleIdentifier)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Spacer()
+
+                        Picker("", selection: Binding(
+                            get: { rule.mode },
+                            set: { controller.exclusions.setRuleMode(bundleIdentifier: rule.bundleIdentifier, mode: $0) }
+                        )) {
+                            ForEach(AppSwitchMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 145)
+                        .disabled(!rule.isEnabled)
+
+                        Button(role: .destructive) {
+                            controller.exclusions.removeRule(bundleIdentifier: rule.bundleIdentifier)
+                        } label: {
+                            Image(systemName: "trash")
                                 .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
+                        .help("Remove app policy")
                     }
 
-                    Spacer()
-
-                    Button(role: .destructive) {
-                        controller.exclusions.removeRule(bundleIdentifier: rule.bundleIdentifier)
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(.secondary)
+                    if rule.isEnabled {
+                        HStack(spacing: 5) {
+                            Text("Allowed:")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            ForEach(controller.visibleLanguages) { lang in
+                                let isAllowed = rule.allowedLanguages?.contains(lang) ?? true
+                                Button {
+                                    controller.exclusions.toggleLanguage(
+                                        lang,
+                                        for: rule.bundleIdentifier,
+                                        availablePool: controller.visibleLanguages
+                                    )
+                                } label: {
+                                    Text(lang.badge)
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 4)
+                                                .fill(isAllowed ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10))
+                                        )
+                                        .foregroundStyle(isAllowed ? Color.accentColor : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if rule.allowedLanguages != nil {
+                                Button("All") {
+                                    controller.exclusions.setAllowedLanguages(nil, for: rule.bundleIdentifier)
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2)
+                            }
+                            Spacer()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help("Remove exclusion rule")
                 }
+                .padding(.vertical, 2)
             }
 
             HStack(spacing: 8) {
@@ -332,7 +392,11 @@ struct PreferencesView: View {
                     } else {
                         ForEach(apps, id: \.bundleID) { app in
                             Button("\(app.name) (\(app.bundleID))") {
-                                controller.exclusions.addRule(bundleIdentifier: app.bundleID, displayName: app.name)
+                                controller.exclusions.addRule(
+                                    bundleIdentifier: app.bundleID,
+                                    displayName: app.name,
+                                    mode: .autoSwitch
+                                )
                             }
                         }
                     }
@@ -356,7 +420,8 @@ struct PreferencesView: View {
                 Button("Add") {
                     controller.exclusions.addRule(
                         bundleIdentifier: controller.customExclusionBundleID,
-                        displayName: controller.customExclusionAppName
+                        displayName: controller.customExclusionAppName,
+                        mode: .suspendAutoSwitch
                     )
                     controller.customExclusionBundleID = ""
                     controller.customExclusionAppName = ""
@@ -364,41 +429,49 @@ struct PreferencesView: View {
                 .disabled(controller.customExclusionBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Text("Auto-switching is paused inside excluded apps (Terminals, IDEs), while manual layout cycling and Convert Last Word remain available on demand.")
+            Text("Set each app's mode (Auto-Switch, Suspend, or Force EN on Focus) and restrict allowed languages per app (e.g., disable Hebrew in Terminal & IDEs).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
     private var languagesSection: some View {
-        Section("Languages & Preferred macOS Input Sources") {
-            ForEach(SupportedLanguage.allCases) { language in
+        Section("Languages (Manual Cycle vs. Auto-Switch)") {
+            ForEach(controller.visibleLanguages) { language in
                 let installed = controller.inputSources.sourcesByLanguage[language] ?? []
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Toggle(isOn: Binding(
-                            get: { controller.settings.isLanguageEnabled(language) },
-                            set: { controller.settings.setLanguage(language, enabled: $0) }
-                        )) {
-                            HStack(spacing: 6) {
-                                Text(language.badge)
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.15)))
-                                Text("\(language.displayName) (\(language.nativeName))")
-                            }
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            Text(language.badge)
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.15)))
+                            Text("\(language.displayName) (\(language.nativeName))")
                         }
-                        .disabled(controller.settings.cycleLanguages.count == 1 && controller.settings.isLanguageEnabled(language))
 
                         Spacer()
 
                         if installed.isEmpty {
-                            Text("Not enabled in macOS")
-                                .font(.caption)
+                            Text("Not in macOS")
+                                .font(.caption2)
                                 .foregroundStyle(.orange)
                         }
+
+                        Toggle("Cycle", isOn: Binding(
+                            get: { controller.settings.isLanguageEnabled(language) },
+                            set: { controller.settings.setLanguage(language, enabled: $0) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .disabled(controller.settings.cycleLanguages.count == 1 && controller.settings.isLanguageEnabled(language))
+
+                        Toggle("Auto", isOn: Binding(
+                            get: { controller.settings.isAutoSwitchLanguageEnabled(language) },
+                            set: { controller.settings.setAutoSwitchLanguage(language, enabled: $0) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .disabled(!controller.settings.isLanguageEnabled(language))
                     }
 
                     if installed.count > 1 {
@@ -413,7 +486,7 @@ struct PreferencesView: View {
                         .pickerStyle(.menu)
                         .font(.caption)
                     } else if let single = installed.first {
-                        Text("Source: \(single.localizedName) (\(single.id))")
+                        Text("Source: \(single.localizedName)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -430,6 +503,10 @@ struct PreferencesView: View {
                     controller.openKeyboardInputSourcesSettings()
                 }
             }
+
+            Text("Additional macOS layouts (Ukrainian, Arabic, German, French, Spanish, Polish) appear automatically once enabled in macOS Keyboard Settings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

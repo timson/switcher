@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ApplicationServices
 import Carbon
 import CoreGraphics
 
@@ -20,6 +21,55 @@ public final class RetroactiveCorrector {
     public private(set) var isInjecting: Bool = false
 
     public init() {}
+
+    /// Reads currently highlighted text in the focused macOS UI element using the Accessibility API
+    /// (zero clipboard disruption). Returns `nil` if nothing is selected or secure input is active.
+    public func readSelectedTextViaAccessibility() -> String? {
+        guard !IsSecureEventInputEnabled() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        let focusErr = AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedRef
+        )
+        guard focusErr == .success, let focusedRef else { return nil }
+
+        // Safe CoreFoundation toll-free cast (`AXUIElement` is a CFTypeRef).
+        let focusedElement = focusedRef as! AXUIElement
+        var selectedRef: CFTypeRef?
+        let selErr = AXUIElementCopyAttributeValue(
+            focusedElement,
+            kAXSelectedTextAttribute as CFString,
+            &selectedRef
+        )
+        guard selErr == .success, let selected = selectedRef as? String, !selected.isEmpty else {
+            return nil
+        }
+        return selected
+    }
+
+    /// Replaces the currently highlighted text selection (without sending Backspaces — typing/pasting
+    /// replaces the selection atomically) and switches the active keyboard layout.
+    public func replaceSelection(
+        with replacementText: String,
+        targetLanguage: SupportedLanguage?,
+        preferredSourceID: String?,
+        method: TextInjectionMethod,
+        inputSources: InputSourceManager,
+        onComplete: (@MainActor (Bool) -> Void)? = nil
+    ) {
+        replaceText(
+            deleteCount: 0,
+            replacementText: replacementText,
+            targetLanguage: targetLanguage,
+            preferredSourceID: preferredSourceID,
+            replayBoundary: nil,
+            method: method,
+            inputSources: inputSources,
+            onComplete: onComplete
+        )
+    }
 
     /// Executes retroactive word replacement asynchronously so `CGEventTap` never blocks.
     public func replaceText(

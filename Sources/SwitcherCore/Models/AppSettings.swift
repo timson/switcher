@@ -20,6 +20,7 @@ public final class AppSettings: ObservableObject {
         static let rememberLayoutPerApp = "switcher.rememberLayoutPerApp"
         static let playSoundOnAutoCorrect = "switcher.playSoundOnAutoCorrect"
         static let enabledLanguages = "switcher.enabledLanguages"
+        static let autoSwitchLanguages = "switcher.autoSwitchLanguages"
         static let preferredSourceIDs = "switcher.preferredSourceIDs"
         static let showBufferDiagnostics = "switcher.showBufferDiagnostics"
     }
@@ -106,10 +107,18 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(playSoundOnAutoCorrect, forKey: Keys.playSoundOnAutoCorrect) }
     }
 
-    /// Ordered list of languages included in manual hotkey cycling and auto-detection.
+    /// Ordered list of languages included in manual hotkey cycling (`⌥ Space` / `⌘ ⇧ Z`).
     @Published public var cycleLanguages: [SupportedLanguage] {
         didSet {
             defaults.set(cycleLanguages.map(\.rawValue), forKey: Keys.enabledLanguages)
+        }
+    }
+
+    /// Ordered list of languages eligible for **automatic** layout switching.
+    /// Defaults to English + Russian only (Hebrew and extra layouts remain in manual cycling unless enabled).
+    @Published public var autoSwitchLanguages: [SupportedLanguage] {
+        didSet {
+            defaults.set(autoSwitchLanguages.map(\.rawValue), forKey: Keys.autoSwitchLanguages)
         }
     }
 
@@ -213,9 +222,16 @@ public final class AppSettings: ObservableObject {
 
         if let storedLangs = defaults.stringArray(forKey: Keys.enabledLanguages) {
             let parsed = storedLangs.compactMap(SupportedLanguage.init(rawValue:))
-            self.cycleLanguages = parsed.isEmpty ? SupportedLanguage.allCases : parsed
+            self.cycleLanguages = parsed.isEmpty ? SupportedLanguage.coreLanguages : parsed
         } else {
-            self.cycleLanguages = SupportedLanguage.allCases
+            self.cycleLanguages = SupportedLanguage.coreLanguages
+        }
+
+        if let storedAuto = defaults.stringArray(forKey: Keys.autoSwitchLanguages) {
+            let parsed = storedAuto.compactMap(SupportedLanguage.init(rawValue:))
+            self.autoSwitchLanguages = parsed.isEmpty ? SupportedLanguage.defaultAutoSwitchLanguages : parsed
+        } else {
+            self.autoSwitchLanguages = SupportedLanguage.defaultAutoSwitchLanguages
         }
 
         if let storedMap = defaults.dictionary(forKey: Keys.preferredSourceIDs) as? [String: String] {
@@ -252,13 +268,35 @@ public final class AppSettings: ObservableObject {
     public func setLanguage(_ language: SupportedLanguage, enabled: Bool) {
         if enabled {
             if !cycleLanguages.contains(language) {
-                // Keep canonical EN -> RU -> HE order when re-enabling.
                 var next = Set(cycleLanguages)
                 next.insert(language)
                 cycleLanguages = SupportedLanguage.allCases.filter { next.contains($0) }
             }
         } else if cycleLanguages.count > 1 {
             cycleLanguages.removeAll { $0 == language }
+            // Keep auto-switch languages a clean subset of enabled languages when possible.
+            if autoSwitchLanguages.count > 1 {
+                autoSwitchLanguages.removeAll { $0 == language }
+            }
+        }
+    }
+
+    public func isAutoSwitchLanguageEnabled(_ language: SupportedLanguage) -> Bool {
+        autoSwitchLanguages.contains(language)
+    }
+
+    public func setAutoSwitchLanguage(_ language: SupportedLanguage, enabled: Bool) {
+        if enabled {
+            if !cycleLanguages.contains(language) {
+                setLanguage(language, enabled: true)
+            }
+            if !autoSwitchLanguages.contains(language) {
+                var next = Set(autoSwitchLanguages)
+                next.insert(language)
+                autoSwitchLanguages = SupportedLanguage.allCases.filter { next.contains($0) }
+            }
+        } else {
+            autoSwitchLanguages.removeAll { $0 == language }
         }
     }
 }

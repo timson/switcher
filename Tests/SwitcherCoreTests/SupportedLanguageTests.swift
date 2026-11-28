@@ -11,7 +11,11 @@ struct SupportedLanguageTests {
         #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.RussianWin", languageCodes: ["ru-RU"]) == .russian)
         #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.Hebrew", languageCodes: ["he"]) == .hebrew)
         #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.Hebrew-QWERTY", languageCodes: ["iw"]) == .hebrew)
-        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.French", languageCodes: ["fr"]) == nil)
+        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.Ukrainian-PC", languageCodes: ["uk"]) == .ukrainian)
+        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.Arabic", languageCodes: ["ar"]) == .arabic)
+        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.French", languageCodes: ["fr"]) == .french)
+        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.German", languageCodes: ["de"]) == .german)
+        #expect(SupportedLanguage.match(sourceID: "com.apple.keylayout.Japanese", languageCodes: ["ja"]) == nil)
     }
 
     @Test("Next language cycling wraps around")

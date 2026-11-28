@@ -63,6 +63,8 @@ public final class GlobalKeyMonitor {
 
     public private(set) var isRunning: Bool = false
     public private(set) var isSecureInputActive: Bool = false
+    /// True while typing inside inline Markdown backticks (`` `...` ``), suspending auto-switch for code snippets.
+    public private(set) var isInsideInlineCode: Bool = false
     public private(set) var lastError: String?
 
     /// Snapshot of the currently buffered in-progress keystrokes (used for mid-word manual conversion).
@@ -145,6 +147,9 @@ public final class GlobalKeyMonitor {
 
     /// Clears the in-memory word buffer for external boundary events (app switch, layout change, etc.).
     public func resetBuffer(reason: WordBoundaryReason) {
+        if reason != .space && reason != .tab && reason != .punctuation {
+            isInsideInlineCode = false
+        }
         let result = wordBuffer.reset(reason: reason)
         if case .discarded = result {
             onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
@@ -343,6 +348,13 @@ public final class GlobalKeyMonitor {
         // When paused, pass events straight through without buffering.
         guard !isPaused else {
             return false
+        }
+
+        // Track inline Markdown backticks (`...`) so code snippets in Slack/GitHub/Notion aren't auto-switched.
+        if character == "`" {
+            isInsideInlineCode.toggle()
+        } else if keyCode == WordBuffer.KeyCode.returnKey || keyCode == WordBuffer.KeyCode.keypadEnter || keyCode == WordBuffer.KeyCode.escape {
+            isInsideInlineCode = false
         }
 
         let activeLang = activeLanguageProvider?()

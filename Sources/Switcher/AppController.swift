@@ -2,11 +2,12 @@ import Foundation
 import AppKit
 import Combine
 import OSLog
+import ServiceManagement
 import SwitcherCore
 
 /// Central coordinator bridging `PermissionsManager`, `InputSourceManager`, `GlobalKeyMonitor`,
-/// `AppExclusionManager`, `RetroactiveCorrector`, `AdaptiveLearningStore`, `TypingContextTracker`,
-/// `LanguageDetector` (with Apple on-device ML & system dictionaries), and `AppSettings`.
+/// `AppExclusionManager` (per-app policies & allowed languages), `RetroactiveCorrector`,
+/// `AdaptiveLearningStore`, `TypingContextTracker`, `LanguageDetector`, and `AppSettings`.
 @MainActor
 final class AppController: ObservableObject {
     let settings: AppSettings
@@ -30,6 +31,8 @@ final class AppController: ObservableObject {
     @Published private(set) var autoSwitchCount: Int = 0
     @Published private(set) var lastAutoCorrection: LastCorrectionRecord?
     @Published private(set) var frontmostAppName: String?
+    @Published private(set) var frontmostBundleID: String?
+    @Published private(set) var frontmostSwitchMode: AppSwitchMode = .autoSwitch
     @Published private(set) var isFrontmostAppExcluded: Bool = false
     @Published private(set) var statusError: String?
 
@@ -78,15 +81,13 @@ final class AppController: ObservableObject {
         self.currentLanguage = inputSources.currentLanguage
         self.currentSourceName = inputSources.currentSource?.localizedName ?? "Unknown"
         self.isAccessibilityGranted = permissions.isAccessibilityGranted
-        self.frontmostAppName = exclusions.frontmostAppName
-        self.isFrontmostAppExcluded = exclusions.isFrontmostAppExcluded
+        syncFrontmostAppState()
 
         configureBindings()
         configureMonitorCallbacks()
         observeActiveApplicationChanges()
         bootstrapMonitoring()
 
-        // Pre-warm AppleSpell XPC dictionaries & NaturalLanguage embeddings off the main thread.
         Task.detached(priority: .utility) {
             oracle.warmUp()
         }
@@ -108,6 +109,39 @@ final class AppController: ObservableObject {
 
     var sessionIgnoredWords: Set<String> {
         adaptiveLearner.sessionIgnoredWords
+    }
+
+    /// Languages displayed in UI: core (EN, RU, HE) plus any extra supported languages installed in macOS.
+    var visibleLanguages: [SupportedLanguage] {
+        let installed = Set(inputSources.installedSupportedLanguages)
+        let core = Set(SupportedLanguage.coreLanguages)
+        return SupportedLanguage.allCases.filter { core.contains($0) || installed.contains($0) }
+    }
+
+    /// Languages allowed in the current frontmost application (reflects per-app overrides).
+    var effectiveCycleLanguagesForFrontmostApp: [SupportedLanguage] {
+        exclusions.effectiveCycleLanguages(
+            globalCycle: settings.cycleLanguages,
+            installed: inputSources.installedSupportedLanguages
+        )
+    }
+
+    /// Launch at Login status managed via native macOS `SMAppService.mainApp`.
+    var launchAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            do {
+                if newValue {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                statusError = nil
+            } catch {
+                statusError = "Launch at Login requires running from Switcher.app bundle (\(error.localizedDescription))."
+            }
+            objectWillChange.send()
+        }
     }
 
     var isPaused: Bool {
@@ -145,8 +179,9 @@ final class AppController: ObservableObject {
     }
 
     func cycleLanguage() {
+        let pool = effectiveCycleLanguagesForFrontmostApp
         if let next = inputSources.cycleToNextLanguage(
-            allowedLanguages: settings.cycleLanguages,
+            allowedLanguages: pool,
             preferredSourceIDs: settings.preferredSourceIDs
         ) {
             statusError = nil
@@ -164,9 +199,42 @@ final class AppController: ObservableObject {
         isPaused.toggle()
     }
 
-    func toggleExclusionForFrontmostApp() {
-        exclusions.toggleExclusionForFrontmostApp()
+    func setFrontmostAppMode(_ mode: AppSwitchMode) {
+        guard let bundleID = exclusions.frontmostBundleID else { return }
+        if exclusions.activeRule(for: bundleID) != nil {
+            exclusions.setRuleMode(bundleIdentifier: bundleID, mode: mode)
+        } else {
+            exclusions.addRule(
+                bundleIdentifier: bundleID,
+                displayName: exclusions.frontmostAppName ?? bundleID,
+                mode: mode
+            )
+        }
         syncFrontmostAppState()
+        if mode.forcesEnglishOnFocus && inputSources.currentLanguage != .english {
+            selectLanguage(.english)
+        }
+    }
+
+    func toggleLanguageForFrontmostApp(_ language: SupportedLanguage) {
+        guard let bundleID = exclusions.frontmostBundleID else { return }
+        if exclusions.activeRule(for: bundleID) == nil {
+            exclusions.addRule(
+                bundleIdentifier: bundleID,
+                displayName: exclusions.frontmostAppName ?? bundleID,
+                mode: .autoSwitch,
+                allowedLanguages: visibleLanguages
+            )
+        }
+        exclusions.toggleLanguage(language, for: bundleID, availablePool: visibleLanguages)
+        syncFrontmostAppState()
+    }
+
+    func isLanguageAllowedInFrontmostApp(_ language: SupportedLanguage) -> Bool {
+        if let allowed = exclusions.frontmostRule?.allowedLanguages {
+            return allowed.contains(language)
+        }
+        return settings.isLanguageEnabled(language)
     }
 
     func clearSessionIgnoredWords() {
@@ -224,14 +292,45 @@ final class AppController: ObservableObject {
         }
     }
 
-    // MARK: - Phase 3/4: Manual Convert Last Word & Adaptive Quick Undo
+    // MARK: - Manual Convert Last Word / Highlighted Selection & Adaptive Quick Undo
 
     @discardableResult
     func convertLastWord() -> Bool {
         guard !corrector.isInjecting else { return false }
 
-        let candidates = enabledInstalledLanguages()
+        let candidates = effectiveCycleLanguagesForFrontmostApp
         guard candidates.count >= 2 else { return false }
+
+        // Case 0: Highlighted text selection (multi-word sentence conversion via AXSelectedText).
+        if let selectedText = corrector.readSelectedTextViaAccessibility(),
+           selectedText.count >= 2, selectedText.count <= 600 {
+            let sourceLang = inferScriptLanguage(of: selectedText, candidates: candidates)
+                ?? inputSources.currentLanguage
+                ?? candidates[0]
+            guard let targetLang = SupportedLanguage.nextLanguage(after: sourceLang, in: candidates),
+                  targetLang != sourceLang else {
+                return false
+            }
+
+            let converted = cachedMapper.convertText(selectedText, from: sourceLang, to: targetLang)
+            guard converted != selectedText else { return false }
+
+            let preferredID = settings.preferredSourceID(for: targetLang)
+            corrector.replaceSelection(
+                with: converted,
+                targetLanguage: targetLang,
+                preferredSourceID: preferredID,
+                method: settings.textInjectionMethod,
+                inputSources: inputSources
+            )
+            keyMonitor.resetBuffer(reason: .manualReset)
+            lastConvertibleWord = nil
+            lastAutoCorrection = nil
+            recordLanguageForCurrentApp(targetLang)
+            lastAutoSwitchSummary = "Selection \(sourceLang.badge) → \(targetLang.badge) (\(selectedText.count) chars)"
+            logger.info("Converted selection \(sourceLang.badge, privacy: .public) -> \(targetLang.badge, privacy: .public)")
+            return true
+        }
 
         // Case 1: User is mid-word (buffer has active keystrokes).
         let bufferedEntries = keyMonitor.currentBufferedEntries
@@ -363,7 +462,6 @@ final class AppController: ObservableObject {
             inputSources: inputSources
         )
 
-        // Adaptive learner: 1st undo ignores for session; 2nd undo permanently whitelists the word.
         let promotedToPermanent = adaptiveLearner.recordUndo(for: record.originalText)
         recordLanguageForCurrentApp(record.originalLanguage)
         typingContext.clear()
@@ -384,6 +482,42 @@ final class AppController: ObservableObject {
     }
 
     // MARK: - Private Setup
+
+    private func inferScriptLanguage(of text: String, candidates: [SupportedLanguage]) -> SupportedLanguage? {
+        var cyrillic = 0
+        var hebrew = 0
+        var arabic = 0
+        var latin = 0
+        var hasUkrainianSpecific = false
+
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x0410 && v <= 0x044F) || v == 0x0401 || v == 0x0451 {
+                cyrillic += 1
+            } else if v == 0x0404 || v == 0x0454 || v == 0x0406 || v == 0x0456 || v == 0x0407 || v == 0x0457 || v == 0x0490 || v == 0x0491 {
+                cyrillic += 1
+                hasUkrainianSpecific = true
+            } else if v >= 0x05D0 && v <= 0x05EA {
+                hebrew += 1
+            } else if v >= 0x0621 && v <= 0x064A {
+                arabic += 1
+            } else if (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) {
+                latin += 1
+            }
+        }
+
+        let maxCount = max(cyrillic, hebrew, arabic, latin)
+        guard maxCount > 0 else { return nil }
+        if hebrew == maxCount && candidates.contains(.hebrew) { return .hebrew }
+        if arabic == maxCount && candidates.contains(.arabic) { return .arabic }
+        if cyrillic == maxCount {
+            if hasUkrainianSpecific && candidates.contains(.ukrainian) { return .ukrainian }
+            if candidates.contains(.russian) { return .russian }
+            if candidates.contains(.ukrainian) { return .ukrainian }
+        }
+        if latin == maxCount && candidates.contains(.english) { return .english }
+        return nil
+    }
 
     private func configureBindings() {
         settings.objectWillChange
@@ -573,7 +707,6 @@ final class AppController: ObservableObject {
             let name = app?.localizedName
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Save current layout for the app we are leaving.
                 if let prevBundle = self.exclusions.frontmostBundleID, let lang = self.currentLanguage {
                     self.perAppLastLanguage[prevBundle] = lang
                 }
@@ -585,10 +718,31 @@ final class AppController: ObservableObject {
                 self.lastConvertibleWord = nil
                 self.typingContext.clear()
 
-                // Optional Phase 4 feature: restore remembered keyboard layout for this app.
+                // 1. Force English on Focus (e.g., Terminal, iTerm2, Ghostty, VS Code, Xcode).
+                if self.exclusions.frontmostSwitchMode.forcesEnglishOnFocus {
+                    if self.inputSources.currentLanguage != .english {
+                        let preferredID = self.settings.preferredSourceID(for: .english)
+                        _ = self.inputSources.selectLanguage(.english, preferredSourceID: preferredID)
+                    }
+                    return
+                }
+
+                // 2. If the current layout is disallowed in this app (e.g. Hebrew in an EN+RU app), switch cleanly.
+                let allowedInApp = self.effectiveCycleLanguagesForFrontmostApp
+                if let current = self.inputSources.currentLanguage,
+                   !allowedInApp.isEmpty,
+                   !allowedInApp.contains(current),
+                   let fallback = allowedInApp.first {
+                    let preferredID = self.settings.preferredSourceID(for: fallback)
+                    _ = self.inputSources.selectLanguage(fallback, preferredSourceID: preferredID)
+                    return
+                }
+
+                // 3. Optional per-app remembered keyboard layout restoration.
                 if self.settings.rememberLayoutPerApp,
                    let newBundle = self.exclusions.frontmostBundleID,
                    let rememberedLang = self.perAppLastLanguage[newBundle],
+                   allowedInApp.contains(rememberedLang),
                    rememberedLang != self.inputSources.currentLanguage {
                     let preferredID = self.settings.preferredSourceID(for: rememberedLang)
                     _ = self.inputSources.selectLanguage(rememberedLang, preferredSourceID: preferredID)
@@ -605,6 +759,8 @@ final class AppController: ObservableObject {
 
     private func syncFrontmostAppState() {
         frontmostAppName = exclusions.frontmostAppName
+        frontmostBundleID = exclusions.frontmostBundleID
+        frontmostSwitchMode = exclusions.frontmostSwitchMode
         isFrontmostAppExcluded = exclusions.isFrontmostAppExcluded
     }
 
@@ -621,11 +777,6 @@ final class AppController: ObservableObject {
 
     private func rebuildKeycodeMapper() {
         cachedMapper = inputSources.makeKeycodeMapper(preferredSourceIDs: settings.preferredSourceIDs)
-    }
-
-    private func enabledInstalledLanguages() -> [SupportedLanguage] {
-        let installedSet = Set(inputSources.installedSupportedLanguages)
-        return settings.cycleLanguages.filter { installedSet.contains($0) }
     }
 
     private func evaluateAndAutoCorrectIfNeeded(
@@ -650,15 +801,27 @@ final class AppController: ObservableObject {
             }
         }
 
+        // Suspend auto-switching when paused, disabled, inside excluded/Force-EN app, or inside inline `code`.
         guard !settings.isPaused,
               settings.isAutoSwitchEnabled,
               !exclusions.isFrontmostAppExcluded,
+              !keyMonitor.isInsideInlineCode,
               !corrector.isInjecting else {
             return false
         }
 
-        let candidateLanguages = enabledInstalledLanguages()
+        // Only evaluate languages enabled for AUTO-SWITCH AND allowed in this app (default: EN ↔ RU only).
+        let candidateLanguages = exclusions.effectiveAutoSwitchLanguages(
+            globalAutoSwitch: settings.autoSwitchLanguages,
+            installed: inputSources.installedSupportedLanguages
+        )
         guard candidateLanguages.count >= 2 else {
+            return false
+        }
+
+        // If the user explicitly switched to a manual-only language (e.g., HE while auto-switch is EN+RU),
+        // don't yank them out of Hebrew automatically!
+        if let activeLang = activeLanguage, !candidateLanguages.contains(activeLang) {
             return false
         }
 
@@ -675,7 +838,6 @@ final class AppController: ObservableObject {
         self.lastDetectionDecision = decision
 
         guard case .switchTo(let targetLanguage) = decision.action else {
-            // Update sliding context window for momentum / two-word mistype escalation.
             if let activeLang = activeLanguage, boundary.reason != .escape && boundary.reason != .newline {
                 let currentScore = decision.candidates.first(where: { $0.language == activeLang })
                 let isValidCurrent = (currentScore?.isAnyDictionaryMatch ?? false)
@@ -716,7 +878,6 @@ final class AppController: ObservableObject {
             recordLanguageForCurrentApp(targetLanguage)
             lastAutoSwitchSummary = "\(fromBadge) → \(targetLanguage.badge): \(originalText) → \(convertedText)"
 
-            // Seed sliding context with the newly corrected word in targetLanguage.
             typingContext.clear()
             if boundary.reason != .newline {
                 typingContext.record(
