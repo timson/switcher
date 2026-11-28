@@ -386,7 +386,6 @@ public final class GlobalKeyMonitor {
             onFocusContextCheckNeeded?(true)
         }
 
-        let wasBufferEmpty = wordBuffer.isEmpty
         let activeLang = activeLanguageProvider?()
         let result = wordBuffer.processKeyDown(
             keyCode: keyCode,
@@ -394,10 +393,6 @@ public final class GlobalKeyMonitor {
             character: character,
             activeLanguage: activeLang
         )
-
-        if wasBufferEmpty, case .appended = result {
-            onFocusContextCheckNeeded?(false)
-        }
 
         switch result {
         case .appended:

@@ -220,6 +220,32 @@ public struct LanguageDetector: Sendable {
             return finish(.keepCurrent(reason: skipReason))
         }
 
+        // 3b. Ultra-fast sticky path (~0.01ms): if the word is already a valid curated-lexicon or
+        // DevOps-whitelist word in the active layout, return immediately without invoking
+        // NSSpellChecker or NLLanguageRecognizer on competing languages.
+        if let activeLang = currentLanguage, candidatesPool.contains(activeLang) {
+            let (cleanedCurrent, strippedCurrent) = stripEdgeSentencePunctuation(original, for: activeLang)
+            if !cleanedCurrent.isEmpty,
+               structuralRejectionReason(cleaned: cleanedCurrent, language: activeLang) == nil,
+               LanguageLexicons.contains(cleanedCurrent.lowercased(), in: activeLang) {
+                let fastCandidate = CandidateScore(
+                    language: activeLang,
+                    projectedText: original,
+                    cleanedWord: cleanedCurrent,
+                    score: 3.0,
+                    isDictionaryMatch: true,
+                    isStructurallyValid: true,
+                    strippedPunctuation: strippedCurrent,
+                    note: "Fast curated match"
+                )
+                return finish(
+                    .keepCurrent(reason: "Valid \(activeLang.badge) dictionary word"),
+                    winning: fastCandidate,
+                    candidates: [fastCandidate]
+                )
+            }
+        }
+
         // 4. Project physical keycodes simultaneously into all enabled candidate languages & score.
         let activeOracle: any LinguisticOracle = config.useOnDeviceAI ? oracle : NullLinguisticOracle()
         let projections = mapper.projectAll(committedWord.entries, languages: candidatesPool)

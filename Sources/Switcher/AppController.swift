@@ -842,7 +842,7 @@ final class AppController: ObservableObject {
         }
 
         keyMonitor.onBufferUpdated = { [weak self] word, keyCodes in
-            guard let self else { return }
+            guard let self, self.settings.showBufferDiagnostics else { return }
             self.currentWordBuffer = word
             self.currentKeyCodes = keyCodes
         }
@@ -964,13 +964,12 @@ final class AppController: ObservableObject {
             return
         }
         focusCheckTask?.cancel()
-        if !delayed {
-            applyFocusedContextInspection()
-            return
-        }
+        // Always run AX inspection asynchronously off the synchronous CGEventTap return path
+        // so busy Electron/browser apps can never introduce keystroke latency.
         focusCheckTask = Task { @MainActor [weak self] in
-            // Allow Spotlight / Raycast / URL bar ~70ms to finish claiming focus.
-            try? await Task.sleep(nanoseconds: 70_000_000)
+            if delayed {
+                try? await Task.sleep(nanoseconds: 70_000_000)
+            }
             guard let self, !Task.isCancelled else { return }
             self.applyFocusedContextInspection()
         }
