@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Bundle (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Build Swift package
+        run: swift build -c release
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Verify Switcher.app packaging
+        run: |
+          chmod +x scripts/bundle-app.sh
+          ./scripts/bundle-app.sh release
+          codesign --verify --deep --strict build/Switcher.app

@@ -1,0 +1,44 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Build & Release Artifacts
+build/
+dist/
+*.dmg
+*.zip
+*.pkg
+SHA256SUMS.txt
+
+# Local planning / internal notes
+PLAN.md
+
+# Local secrets / certificates / IDE
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+.vscode/
+.idea/
