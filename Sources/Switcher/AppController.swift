@@ -67,6 +67,9 @@ final class AppController: ObservableObject {
     @Published private(set) var isFrontmostAppExcluded: Bool = false
     @Published private(set) var focusedContext: FocusedContextKind = .normal
     @Published private(set) var dotfilesStatusMessage: String?
+    @Published private(set) var updateStatusMessage: String?
+    @Published private(set) var availableUpdateURL: URL?
+    @Published private(set) var isCheckingForUpdates: Bool = false
     @Published private(set) var statusError: String?
 
     // View-bound inputs (kept here instead of @State for CommandLineTools SwiftUI compatibility).
@@ -74,6 +77,8 @@ final class AppController: ObservableObject {
     @Published var customExclusionBundleID: String = ""
     @Published var customExclusionAppName: String = ""
     @Published var customWhitelistWord: String = ""
+    @Published var customAlwaysConvertWord: String = ""
+    @Published var customAlwaysConvertLanguage: SupportedLanguage = .russian
 
     private struct ConvertibleWordState {
         let entries: [KeystrokeEntry]
@@ -327,6 +332,66 @@ final class AppController: ObservableObject {
         adaptiveLearner.addPermanentIgnoredWord(word)
         _ = undoLastAutoSwitch(viaImmediateBackspace: false)
         lastAutoSwitchSummary = "Always ignore: \(word)"
+    }
+
+    func addAlwaysConvertTargetWord() {
+        let target = customAlwaysConvertWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard target.count >= 2 else { return }
+        let added = adaptiveLearner.addAlwaysConvertTargetWord(
+            target,
+            targetLanguage: customAlwaysConvertLanguage,
+            sourceLanguages: visibleLanguages,
+            mapper: cachedMapper
+        )
+        if added > 0 {
+            customAlwaysConvertWord = ""
+            lastAutoSwitchSummary = "Always convert → \(target) (\(customAlwaysConvertLanguage.badge))"
+        }
+    }
+
+    func checkForUpdates() {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        updateStatusMessage = "Checking GitHub Releases…"
+        availableUpdateURL = nil
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isCheckingForUpdates = false }
+            do {
+                let result = try await UpdateChecker.checkLatestRelease(currentVersion: SwitcherCLI.appVersion)
+                if result.isUpdateAvailable {
+                    self.updateStatusMessage = "Update available: v\(result.latestVersion) (current v\(result.currentVersion))"
+                    self.availableUpdateURL = result.releaseURL
+                } else {
+                    self.updateStatusMessage = "Up to date (v\(result.currentVersion))"
+                }
+            } catch {
+                self.updateStatusMessage = "No published release found yet (or offline)"
+            }
+        }
+    }
+
+    func selectDirectLanguage(isPrimaryEnglish: Bool) {
+        let previous = inputSources.currentLanguage
+        let target: SupportedLanguage
+        if isPrimaryEnglish {
+            target = .english
+        } else {
+            let pool = effectiveCycleLanguagesForFrontmostApp
+            target = pool.first(where: { $0 != .english }) ?? .russian
+        }
+        guard previous != target else { return }
+        let preferred = settings.preferredSourceID(for: target)
+        if inputSources.selectLanguage(target, preferredSourceID: preferred) {
+            statusError = nil
+            keyMonitor.resetBuffer(reason: .layoutSwitch)
+            lastAutoCorrection = nil
+            lastConvertibleWord = nil
+            typingContext.clear()
+            recordLanguageForCurrentApp(target)
+            showHUDIfEnabled(from: previous, to: target)
+        }
     }
 
     func requestAccessibilityPermission() {
@@ -701,6 +766,12 @@ final class AppController: ObservableObject {
             }
             .store(in: &cancellables)
 
+        settings.$directLanguageHotkeys
+            .sink { [weak self] preset in
+                self?.keyMonitor.directLanguageHotkeys = preset
+            }
+            .store(in: &cancellables)
+
         settings.$customCycleShortcut
             .sink { [weak self] custom in
                 self?.keyMonitor.customCycleShortcut = custom
@@ -797,6 +868,7 @@ final class AppController: ObservableObject {
         keyMonitor.cycleHotkey = settings.cycleHotkey
         keyMonitor.convertLastWordHotkey = settings.convertLastWordHotkey
         keyMonitor.undoAutoSwitchHotkey = settings.undoAutoSwitchHotkey
+        keyMonitor.directLanguageHotkeys = settings.directLanguageHotkeys
         keyMonitor.customCycleShortcut = settings.customCycleShortcut
         keyMonitor.customConvertShortcut = settings.customConvertShortcut
         keyMonitor.customUndoShortcut = settings.customUndoShortcut
@@ -809,6 +881,14 @@ final class AppController: ObservableObject {
 
         keyMonitor.onCycleHotkeyTriggered = { [weak self] in
             self?.cycleLanguage()
+        }
+
+        keyMonitor.onDirectLanguageHotkeyTriggered = { [weak self] isEnglish in
+            self?.selectDirectLanguage(isPrimaryEnglish: isEnglish)
+        }
+
+        keyMonitor.onTypingStarted = { [weak self] in
+            self?.microHUD.dismissImmediately()
         }
 
         keyMonitor.onConvertLastWordHotkey = { [weak self] in
@@ -1082,6 +1162,24 @@ final class AppController: ObservableObject {
         self.lastDetectionDecision = decision
 
         guard case .switchTo(let targetLanguage) = decision.action else {
+            // Optional double-capital fix (`ПРивет` -> `Привет`, `HEllo` -> `Hello`) when staying in current layout.
+            if settings.fixDoubleCapitals,
+               settings.isRetroactiveAutoCorrectEnabled,
+               boundary.reason.triggersAutoDetection,
+               let fixedCapitals = DoubleCapitalFixer.fixIfNeeded(committedWord.text) {
+                corrector.replaceText(
+                    deleteCount: committedWord.text.count,
+                    replacementText: fixedCapitals,
+                    targetLanguage: nil,
+                    preferredSourceID: nil,
+                    replayBoundary: boundary,
+                    method: settings.textInjectionMethod,
+                    inputSources: inputSources
+                )
+                lastAutoSwitchSummary = "Capital fix: \(committedWord.text) → \(fixedCapitals)"
+                return true
+            }
+
             if let activeLang = activeLanguage, boundary.reason != .escape && boundary.reason != .newline {
                 let currentScore = decision.candidates.first(where: { $0.language == activeLang })
                 let isValidCurrent = (currentScore?.isAnyDictionaryMatch ?? false)
@@ -1100,7 +1198,9 @@ final class AppController: ObservableObject {
         let fromBadge = activeLanguage?.badge ?? "--"
 
         if settings.isRetroactiveAutoCorrectEnabled {
-            let convertedText = cachedMapper.project(committedWord.entries, to: targetLanguage)
+            // Use `resolvedReplacementText` so trailing punctuation is preserved cleanly (`ghbdtn,` -> `привет,`).
+            let convertedText = decision.winningCandidate?.resolvedReplacementText
+                ?? cachedMapper.project(committedWord.entries, to: targetLanguage)
             let originalText = committedWord.text
 
             corrector.replaceText(

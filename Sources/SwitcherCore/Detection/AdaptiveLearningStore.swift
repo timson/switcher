@@ -203,6 +203,34 @@ public final class AdaptiveLearningStore: ObservableObject {
         persist()
     }
 
+    /// Registers an "Always Convert" rule from a user-entered **target** word (e.g., `"деплой"` -> `.russian`),
+    /// automatically deriving its mistyped key-sequence forms on every other layout via `mapper.convertText`.
+    /// Returns the number of mistyped trigger tokens added.
+    @discardableResult
+    public func addAlwaysConvertTargetWord(
+        _ targetWord: String,
+        targetLanguage: SupportedLanguage,
+        sourceLanguages: [SupportedLanguage],
+        mapper: KeycodeLayoutMapper
+    ) -> Int {
+        let cleaned = normalize(targetWord)
+        guard cleaned.count >= 2 else { return 0 }
+
+        var added = 0
+        for sourceLang in sourceLanguages where sourceLang != targetLanguage {
+            let mistyped = normalize(mapper.convertText(cleaned, from: targetLanguage, to: sourceLang))
+            guard mistyped.count >= 2, mistyped != cleaned else { continue }
+            permanentIgnoredWords.remove(mistyped)
+            sessionIgnoredWords.remove(mistyped)
+            learnedSwitchRules[mistyped] = targetLanguage
+            added += 1
+        }
+        if added > 0 {
+            persist()
+        }
+        return added
+    }
+
     public func clearSessionIgnoredWords() {
         sessionIgnoredWords.removeAll()
     }

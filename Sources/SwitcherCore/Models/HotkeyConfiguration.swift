@@ -4,6 +4,9 @@ import Foundation
 public enum CycleHotkeyPreset: String, CaseIterable, Codable, Identifiable, Sendable {
     case optionSpace = "option_space"
     case doubleTapShift = "double_tap_shift"
+    case controlShift = "control_shift"
+    case commandShift = "command_shift"
+    case optionShift = "option_shift"
     case controlSpace = "control_space"
     case commandShiftSpace = "command_shift_space"
     case disabled = "disabled"
@@ -14,6 +17,9 @@ public enum CycleHotkeyPreset: String, CaseIterable, Codable, Identifiable, Send
         switch self {
         case .optionSpace: return "Option + Space (⌥ Space)"
         case .doubleTapShift: return "Double-Tap Shift (⇧ ⇧)"
+        case .controlShift: return "Control + Shift (⌃ ⇧)"
+        case .commandShift: return "Command + Shift (⌘ ⇧)"
+        case .optionShift: return "Option + Shift (⌥ ⇧)"
         case .controlSpace: return "Control + Space (⌃ Space)"
         case .commandShiftSpace: return "Command + Shift + Space (⌘ ⇧ Space)"
         case .disabled: return "Disabled"
@@ -24,6 +30,9 @@ public enum CycleHotkeyPreset: String, CaseIterable, Codable, Identifiable, Send
         switch self {
         case .optionSpace: return "⌥ Space"
         case .doubleTapShift: return "⇧ ⇧"
+        case .controlShift: return "⌃ ⇧"
+        case .commandShift: return "⌘ ⇧"
+        case .optionShift: return "⌥ ⇧"
         case .controlSpace: return "⌃ Space"
         case .commandShiftSpace: return "⌘ ⇧ Space"
         case .disabled: return "Off"
@@ -31,9 +40,9 @@ public enum CycleHotkeyPreset: String, CaseIterable, Codable, Identifiable, Send
     }
 
     /// Evaluates whether a `keyDown` event matches this combo hotkey.
-    /// Double-tap Shift is evaluated separately via `DoubleTapShiftDetector`.
+    /// Modifier-only presets (`doubleTapShift`, `controlShift`, `commandShift`, `optionShift`)
+    /// are evaluated via `DoubleTapShiftDetector` / `ModifierTriggerDetector`.
     public func matchesKeyDown(keyCode: UInt16, modifiers: KeyModifierFlags) -> Bool {
-        // kVK_Space == 49 (0x31)
         let spaceKeyCode: UInt16 = 49
         let relevant = modifiers.intersection([.shift, .control, .option, .command])
 
@@ -44,8 +53,38 @@ public enum CycleHotkeyPreset: String, CaseIterable, Codable, Identifiable, Send
             return keyCode == spaceKeyCode && relevant == [.control]
         case .commandShiftSpace:
             return keyCode == spaceKeyCode && relevant == [.command, .shift]
-        case .doubleTapShift, .disabled:
+        case .doubleTapShift, .controlShift, .commandShift, .optionShift, .disabled:
             return false
+        }
+    }
+
+    /// Required modifier pair if this preset is a modifier-only chord (e.g., `⌃ + ⇧`).
+    public var modifierOnlyChord: KeyModifierFlags? {
+        switch self {
+        case .controlShift: return [.control, .shift]
+        case .commandShift: return [.command, .shift]
+        case .optionShift: return [.option, .shift]
+        default: return nil
+        }
+    }
+}
+
+/// Optional direct left/right modifier keys to switch straight to English vs. secondary language
+/// without cycling (e.g. Left ⌘ = Always EN, Right ⌘ = Always RU).
+public enum DirectLanguageHotkeyPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case disabled = "disabled"
+    case leftRightCommand = "left_right_command"
+    case leftRightOption = "left_right_option"
+    case leftRightShift = "left_right_shift"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .disabled: return "Disabled"
+        case .leftRightCommand: return "Left ⌘ = EN, Right ⌘ = Secondary"
+        case .leftRightOption: return "Left ⌥ = EN, Right ⌥ = Secondary"
+        case .leftRightShift: return "Left ⇧ = EN, Right ⇧ = Secondary"
         }
     }
 }
@@ -130,6 +169,7 @@ public struct CustomShortcut: Codable, Equatable, Hashable, Sendable {
 
 /// Screen anchor position for the optional floating Micro-HUD pill.
 public enum MicroHUDPosition: String, CaseIterable, Codable, Identifiable, Sendable {
+    case atTextCaret = "at_text_caret"
     case topCenter = "top_center"
     case nearCursor = "near_cursor"
 
@@ -137,6 +177,7 @@ public enum MicroHUDPosition: String, CaseIterable, Codable, Identifiable, Senda
 
     public var title: String {
         switch self {
+        case .atTextCaret: return "At Text Caret (Fallback: Top Center)"
         case .topCenter: return "Top Center (Below Menu Bar)"
         case .nearCursor: return "Near Mouse Cursor"
         }

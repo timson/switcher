@@ -8,11 +8,15 @@ import CoreGraphics
 @MainActor
 public final class GlobalKeyMonitor {
     public var cycleHotkey: CycleHotkeyPreset = .optionSpace {
-        didSet { doubleTapDetector.reset() }
+        didSet {
+            doubleTapDetector.reset()
+            modifierTriggerDetector.reset()
+        }
     }
 
     public var convertLastWordHotkey: ConvertLastWordHotkeyPreset = .commandShiftZ
     public var undoAutoSwitchHotkey: UndoAutoSwitchHotkeyPreset = .controlOptionZ
+    public var directLanguageHotkeys: DirectLanguageHotkeyPreset = .disabled
 
     /// Optional custom recorded shortcuts taking precedence over preset dropdowns.
     public var customCycleShortcut: CustomShortcut?
@@ -41,6 +45,12 @@ public final class GlobalKeyMonitor {
 
     /// Fired when the configured global layout-cycle hotkey is triggered.
     public var onCycleHotkeyTriggered: (() -> Void)?
+
+    /// Fired when a direct Left/Right modifier language key triggers (`true` = English, `false` = Secondary).
+    public var onDirectLanguageHotkeyTriggered: ((Bool) -> Void)?
+
+    /// Fired when printable typing starts (used to dismiss floating caret HUD cleanly).
+    public var onTypingStarted: (() -> Void)?
 
     /// Fired when the manual "Convert Last Word" hotkey is triggered.
     /// Returns `true` if a word was converted (consuming the hotkey), or `false` to pass through.
@@ -88,6 +98,7 @@ public final class GlobalKeyMonitor {
     nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
     private var wordBuffer = WordBuffer()
     private var doubleTapDetector = DoubleTapShiftDetector()
+    private var modifierTriggerDetector = ModifierTriggerDetector()
 
     public init() {}
 
@@ -155,6 +166,7 @@ public final class GlobalKeyMonitor {
         isRunning = false
         resetBuffer(reason: .manualReset)
         doubleTapDetector.reset()
+        modifierTriggerDetector.reset()
     }
 
     /// Clears the in-memory word buffer for external boundary events (app switch, layout change, etc.).
@@ -176,7 +188,7 @@ public final class GlobalKeyMonitor {
         case syntheticSelfEvent
         case mouseDown
         case secureInput
-        case flagsChanged(shiftPressed: Bool, otherModifiersPressed: Bool)
+        case flagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags)
         case keyDown(keyCode: UInt16, modifiers: KeyModifierFlags, isAutoRepeat: Bool, character: String)
         case other
     }
@@ -222,12 +234,9 @@ public final class GlobalKeyMonitor {
 
         switch type {
         case .flagsChanged:
-            let flags = event.flags
-            let shiftPressed = flags.contains(.maskShift)
-            let otherModifiers = flags.contains(.maskCommand) ||
-                flags.contains(.maskControl) ||
-                flags.contains(.maskAlternate)
-            return .flagsChanged(shiftPressed: shiftPressed, otherModifiersPressed: otherModifiers)
+            let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            let modifiers = convertModifiers(event.flags)
+            return .flagsChanged(keyCode: keyCode, modifiers: modifiers)
 
         case .keyDown:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
@@ -260,6 +269,7 @@ public final class GlobalKeyMonitor {
 
         case .mouseDown:
             doubleTapDetector.reset()
+            modifierTriggerDetector.reset()
             resetBuffer(reason: .mouseClick)
             onCursorContextInvalidated?(.mouseClick)
             onFocusContextCheckNeeded?(true)
@@ -271,13 +281,14 @@ public final class GlobalKeyMonitor {
                 onSecureInputStateChanged?(true)
             }
             doubleTapDetector.reset()
+            modifierTriggerDetector.reset()
             resetBuffer(reason: .secureInput)
             onCursorContextInvalidated?(.secureInput)
             return false
 
-        case .flagsChanged(let shiftPressed, let otherModifiers):
+        case .flagsChanged(let keyCode, let modifiers):
             clearSecureInputFlagIfNeeded()
-            handleFlagsChanged(shiftPressed: shiftPressed, otherModifiers: otherModifiers)
+            handleFlagsChanged(keyCode: keyCode, modifiers: modifiers)
             return false
 
         case .keyDown(let keyCode, let modifiers, let isAutoRepeat, let character):
@@ -301,17 +312,85 @@ public final class GlobalKeyMonitor {
         }
     }
 
-    private func handleFlagsChanged(shiftPressed: Bool, otherModifiers: Bool) {
-        guard !isRecordingShortcut, customCycleShortcut == nil, cycleHotkey == .doubleTapShift else { return }
+    private func handleFlagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags) {
+        guard !isRecordingShortcut else { return }
 
         let timestamp = ProcessInfo.processInfo.systemUptime
-        if doubleTapDetector.handleFlagsChanged(
-            shiftPressed: shiftPressed,
-            otherModifiersPressed: otherModifiers,
+
+        // 1. Double-Tap Shift cycle hotkey.
+        if customCycleShortcut == nil && cycleHotkey == .doubleTapShift {
+            let shiftPressed = modifiers.contains(.shift)
+            let otherMods = modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option)
+            if doubleTapDetector.handleFlagsChanged(
+                shiftPressed: shiftPressed,
+                otherModifiersPressed: otherMods,
+                timestamp: timestamp
+            ) {
+                resetBuffer(reason: .layoutSwitch)
+                onCycleHotkeyTriggered?()
+                return
+            }
+        }
+
+        // 2. Modifier-only gestures: chords (⌃+⇧, ⌘+⇧, ⌥+⇧), single Right/Left ⌥ convert,
+        // and direct Left/Right language modifier keys.
+        guard let gesture = modifierTriggerDetector.handleFlagsChanged(
+            keyCode: keyCode,
+            modifiers: modifiers,
             timestamp: timestamp
-        ) {
-            resetBuffer(reason: .layoutSwitch)
-            onCycleHotkeyTriggered?()
+        ) else {
+            return
+        }
+
+        switch gesture {
+        case .modifierChord(let chord):
+            if customCycleShortcut == nil,
+               let expectedChord = cycleHotkey.modifierOnlyChord,
+               chord == expectedChord {
+                resetBuffer(reason: .layoutSwitch)
+                onCursorContextInvalidated?(.layoutSwitch)
+                onCycleHotkeyTriggered?()
+            }
+
+        case .singleModifierTap(let side):
+            // Check single-tap Right/Left Option for Convert Last Word.
+            if customConvertShortcut == nil {
+                if (convertLastWordHotkey == .singleRightOption && side == .rightOption)
+                    || (convertLastWordHotkey == .singleLeftOption && side == .leftOption) {
+                    _ = onConvertLastWordHotkey?()
+                    return
+                }
+            }
+
+            // Check direct Left/Right modifier keys (Left = EN, Right = Secondary).
+            switch directLanguageHotkeys {
+            case .leftRightCommand:
+                if side == .leftCommand {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(true)
+                } else if side == .rightCommand {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(false)
+                }
+            case .leftRightOption:
+                if side == .leftOption {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(true)
+                } else if side == .rightOption {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(false)
+                }
+            case .leftRightShift:
+                if side == .leftShift {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(true)
+                } else if side == .rightShift {
+                    resetBuffer(reason: .layoutSwitch)
+                    onDirectLanguageHotkeyTriggered?(false)
+                }
+            case .disabled:
+                break
+            }
         }
     }
 
@@ -323,6 +402,7 @@ public final class GlobalKeyMonitor {
         character: String
     ) -> Bool {
         doubleTapDetector.handleNonModifierKeyDown()
+        modifierTriggerDetector.handleOtherInput()
 
         // While recording a custom shortcut in Preferences, pass keys straight through to the recorder.
         if isRecordingShortcut {
@@ -396,6 +476,7 @@ public final class GlobalKeyMonitor {
 
         switch result {
         case .appended:
+            onTypingStarted?()
             onCursorContextInvalidated?(.manualReset)
             onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
             return false

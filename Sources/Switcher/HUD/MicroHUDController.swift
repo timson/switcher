@@ -1,9 +1,11 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 import SwitcherCore
 
-/// Lightweight, non-focus-stealing floating pill (`EN → RU`) displayed briefly (~420ms)
+/// Lightweight, non-focus-stealing floating pill (`EN → RU`) displayed briefly (~450ms)
 /// when Switcher changes keyboard layouts, avoiding macOS's slow native input-switcher HUD.
+/// Supports positioning at the exact text caret (`AXBoundsForRangeAttribute`), top-center, or near mouse cursor.
 @MainActor
 final class MicroHUDController {
     private var panel: NSPanel?
@@ -53,7 +55,7 @@ final class MicroHUDController {
         hudPanel.orderFrontRegardless()
 
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 420_000_000) // 420 ms visible
+            try? await Task.sleep(nanoseconds: 460_000_000) // 460 ms visible
             guard let self, !Task.isCancelled, let panel = self.panel else { return }
 
             NSAnimationContext.runAnimationGroup({ ctx in
@@ -67,6 +69,15 @@ final class MicroHUDController {
                 }
             })
         }
+    }
+
+    /// Immediately hides the HUD when the user starts typing so it never obscures text at the caret.
+    func dismissImmediately() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        guard let panel, panel.isVisible else { return }
+        panel.alphaValue = 0.0
+        panel.orderOut(nil)
     }
 
     private func ensurePanel() -> NSPanel {
@@ -104,6 +115,25 @@ final class MicroHUDController {
 
         let visible = screen.visibleFrame
         switch position {
+        case .atTextCaret:
+            if let caretRectAppKit = queryFocusedTextCaretRect() {
+                let caretScreen = NSScreen.screens.first(where: { $0.frame.intersects(caretRectAppKit) }) ?? screen
+                let bounds = caretScreen.visibleFrame
+                let rawX = caretRectAppKit.minX
+                // Place just above the caret (or below if near the top edge of the screen).
+                var rawY = caretRectAppKit.maxY + 8.0
+                if rawY + size.height > bounds.maxY - 6.0 {
+                    rawY = caretRectAppKit.minY - size.height - 8.0
+                }
+                let clampedX = min(max(rawX, bounds.minX + 8.0), bounds.maxX - size.width - 8.0)
+                let clampedY = min(max(rawY, bounds.minY + 8.0), bounds.maxY - size.height - 8.0)
+                return NSPoint(x: round(clampedX), y: round(clampedY))
+            }
+            // Fallback to top-center when focused app (e.g. VS Code canvas) doesn't expose AX caret bounds.
+            let x = visible.midX - (size.width / 2.0)
+            let y = visible.maxY - size.height - 14.0
+            return NSPoint(x: round(x), y: round(y))
+
         case .topCenter:
             let x = visible.midX - (size.width / 2.0)
             let y = visible.maxY - size.height - 14.0
@@ -116,6 +146,49 @@ final class MicroHUDController {
             let clampedY = min(max(rawY, visible.minY + 8.0), visible.maxY - size.height - 8.0)
             return NSPoint(x: round(clampedX), y: round(clampedY))
         }
+    }
+
+    /// Reads the screen-space bounding rectangle of the active text caret via Accessibility
+    /// (`kAXSelectedTextRangeAttribute` + `kAXBoundsForRangeParameterizedAttribute`), converted to AppKit coordinates.
+    private func queryFocusedTextCaretRect() -> CGRect? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focusedRef else {
+            return nil
+        }
+
+        let element = focusedRef as! AXUIElement
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef else {
+            return nil
+        }
+
+        var boundsRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            rangeRef,
+            &boundsRef
+        ) == .success, let boundsRef else {
+            return nil
+        }
+
+        let axValue = boundsRef as! AXValue
+        var axRect = CGRect.zero
+        guard AXValueGetType(axValue) == .cgRect, AXValueGetValue(axValue, .cgRect, &axRect) else {
+            return nil
+        }
+        guard axRect.height > 0, axRect.origin.x.isFinite, axRect.origin.y.isFinite else {
+            return nil
+        }
+
+        // Accessibility uses top-left origin relative to the primary display; AppKit uses bottom-left.
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        let appKitY = primaryHeight - axRect.origin.y - axRect.height
+        return CGRect(x: axRect.origin.x, y: appKitY, width: max(2, axRect.width), height: axRect.height)
     }
 }
 

@@ -226,14 +226,38 @@ struct PreferencesView: View {
                 ))
             }
 
-            Section("Privacy") {
+            Section("Privacy & Updates") {
                 Label {
-                    Text("100% offline. Password fields (macOS Secure Input) are strictly ignored and never buffered, logged, or modified.")
+                    Text("100% offline during typing. Password fields (Secure Input) and password managers are strictly ignored. Update checks run only when clicked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } icon: {
                     Image(systemName: "lock.shield")
                         .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Button(controller.isCheckingForUpdates ? "Checking…" : "Check for Updates…") {
+                        controller.checkForUpdates()
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.isCheckingForUpdates)
+
+                    if let msg = controller.updateStatusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if let url = controller.availableUpdateURL {
+                        Button("Open Release") {
+                            NSWorkspace.shared.open(url)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
                 }
             }
         }
@@ -391,6 +415,15 @@ struct PreferencesView: View {
                     onClear: { controller.settings.customCycleShortcut = nil }
                 )
 
+                Picker("Direct Left/Right Keys", selection: Binding(
+                    get: { controller.settings.directLanguageHotkeys },
+                    set: { controller.settings.directLanguageHotkeys = $0 }
+                )) {
+                    ForEach(DirectLanguageHotkeyPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+
                 if controller.settings.customCycleShortcut == nil && controller.settings.cycleHotkey == .doubleTapShift {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -418,6 +451,12 @@ struct PreferencesView: View {
                     set: { controller.settings.isRetroactiveAutoCorrectEnabled = $0 }
                 ))
                 .disabled(!controller.settings.isAutoSwitchEnabled)
+
+                Toggle("Fix accidental double capitals (ПРивет → Привет, HEllo → Hello)", isOn: Binding(
+                    get: { controller.settings.fixDoubleCapitals },
+                    set: { controller.settings.fixDoubleCapitals = $0 }
+                ))
+                .disabled(!controller.settings.isRetroactiveAutoCorrectEnabled)
 
                 Picker("Preset", selection: Binding(
                     get: { controller.settings.convertLastWordHotkey },
@@ -618,6 +657,17 @@ struct PreferencesView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section("Built-In Security Exclusions") {
+                Label {
+                    Text("Password managers (Apple Passwords, Keychain Access, 1Password, Bitwarden, KeePassXC, Dashlane, Enpass, LastPass) are always excluded from auto-switching.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(.blue)
+                }
+            }
         }
         .formStyle(.grouped)
     }
@@ -635,6 +685,22 @@ struct PreferencesView: View {
                         controller.customWhitelistWord = ""
                     }
                     .disabled(controller.customWhitelistWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                HStack(spacing: 6) {
+                    TextField("Always convert target word (e.g. деплой, митап)", text: $controller.customAlwaysConvertWord)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("", selection: $controller.customAlwaysConvertLanguage) {
+                        ForEach(controller.visibleLanguages) { lang in
+                            Text(lang.badge).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 68)
+                    Button("Add") {
+                        controller.addAlwaysConvertTargetWord()
+                    }
+                    .disabled(controller.customAlwaysConvertWord.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
                 }
 
                 let permanentWords = controller.adaptiveLearner.permanentIgnoredWords.sorted()

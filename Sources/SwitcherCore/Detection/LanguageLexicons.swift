@@ -42,11 +42,29 @@ public enum LanguageLexicons {
     /// High-frequency Modern Hebrew words (unvocalized).
     public static let hebrewWords: Set<String> = Set(hebrewWordList.split(separator: " ").map(String.init))
 
+    /// Common brand & product names (lowercased for matching) protected from false switching
+    /// and recognized even when accidentally typed in Russian/Hebrew layout (e.g., `ПшеРги` -> `GitHub`).
+    public static let brandWords: Set<String> = [
+        "apple", "iphone", "ipad", "ipod", "macbook", "imac", "airpods", "airdrop", "icloud", "xcode", "swiftui",
+        "google", "gmail", "chrome", "chromium", "android", "youtube", "firebase", "bigquery", "colab",
+        "github", "gitlab", "bitbucket", "chatgpt", "openai", "anthropic", "claude", "gemini", "codex", "deepseek",
+        "mistral", "perplexity", "copilot", "cursor", "windsurf", "antigravity", "replit",
+        "microsoft", "windows", "azure", "vscode", "teams", "outlook", "onedrive", "linkedin", "skype",
+        "amazon", "netflix", "spotify", "telegram", "whatsapp", "signal", "viber", "discord", "slack", "zoom",
+        "notion", "linear", "figma", "miro", "jira", "confluence", "trello", "asana", "obsidian", "raycast", "alfred",
+        "docker", "kubernetes", "terraform", "ansible", "jenkins", "circleci", "datadog", "sentry", "grafana",
+        "prometheus", "cloudflare", "vercel", "netlify", "supabase", "heroku", "digitalocean", "hetzner", "linode",
+        "stripe", "paypal", "shopify", "twilio", "sendgrid", "algolia", "elastic", "mongodb", "postgres", "postgresql",
+        "redis", "kafka", "rabbitmq", "nginx", "apache", "homebrew", "sketchybar", "hammerspoon", "karabiner",
+        "iterm", "ghostty", "wezterm", "alacritty", "neovim", "jetbrains", "intellij", "pycharm", "webstorm", "goland",
+        "yandex", "habr", "ozon", "wildberries", "tinkoff", "sber", "avito", "vkontakte"
+    ]
+
     public static func contains(_ word: String, in language: SupportedLanguage) -> Bool {
         let lower = word.lowercased()
         switch language {
         case .english:
-            return englishWords.contains(lower) || englishTechnicalWhitelist.contains(lower)
+            return englishWords.contains(lower) || englishTechnicalWhitelist.contains(lower) || brandWords.contains(lower)
         case .russian:
             return russianWords.contains(lower)
         case .hebrew:

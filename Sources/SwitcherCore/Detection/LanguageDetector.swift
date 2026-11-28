@@ -60,6 +60,9 @@ public struct CandidateScore: Equatable, Sendable {
     public let language: SupportedLanguage
     public let projectedText: String
     public let cleanedWord: String
+    /// Exact text to inject if this candidate wins (e.g., `"привет,"` for `ghbdtn,`, preserving
+    /// original trailing punctuation rather than converting `,` into Russian `б`).
+    public let resolvedReplacementText: String
     public let score: Double
     public let isDictionaryMatch: Bool
     public let isSystemDictionaryMatch: Bool
@@ -67,12 +70,14 @@ public struct CandidateScore: Equatable, Sendable {
     public let mlConfidence: Double
     public let isStructurallyValid: Bool
     public let strippedPunctuation: Bool
+    public let isAmbiguousTrailingPunctuation: Bool
     public let note: String?
 
     public init(
         language: SupportedLanguage,
         projectedText: String,
         cleanedWord: String,
+        resolvedReplacementText: String? = nil,
         score: Double,
         isDictionaryMatch: Bool,
         isSystemDictionaryMatch: Bool = false,
@@ -80,11 +85,13 @@ public struct CandidateScore: Equatable, Sendable {
         mlConfidence: Double = 0.0,
         isStructurallyValid: Bool,
         strippedPunctuation: Bool,
+        isAmbiguousTrailingPunctuation: Bool = false,
         note: String? = nil
     ) {
         self.language = language
         self.projectedText = projectedText
         self.cleanedWord = cleanedWord
+        self.resolvedReplacementText = resolvedReplacementText ?? projectedText
         self.score = score
         self.isDictionaryMatch = isDictionaryMatch
         self.isSystemDictionaryMatch = isSystemDictionaryMatch
@@ -92,6 +99,7 @@ public struct CandidateScore: Equatable, Sendable {
         self.mlConfidence = mlConfidence
         self.isStructurallyValid = isStructurallyValid
         self.strippedPunctuation = strippedPunctuation
+        self.isAmbiguousTrailingPunctuation = isAmbiguousTrailingPunctuation
         self.note = note
     }
 
@@ -255,6 +263,8 @@ public struct LanguageDetector: Sendable {
             let isCurrent = (lang == currentLanguage)
             let recentWords = context.recentWords(for: lang)
             return scoreCandidate(
+                entries: committedWord.entries,
+                originalText: original,
                 projected: projected,
                 language: lang,
                 recentContext: recentWords,
@@ -295,6 +305,17 @@ public struct LanguageDetector: Sendable {
         // 7. Best candidate must itself be structurally valid and meet minimum length.
         guard best.isStructurallyValid else {
             return finish(.keepCurrent(reason: "No structurally valid candidate"), candidates: scored)
+        }
+
+        // 7b. Ambiguous trailing punctuation guard (e.g., EN `levf.` -> RU `думаю` vs `дума.`):
+        // When BOTH the full mapped word and the punctuation-preserved stem are valid words, leave it
+        // alone for manual conversion rather than guessing wrong!
+        if best.isAmbiguousTrailingPunctuation {
+            return finish(
+                .keepCurrent(reason: "Ambiguous trailing punctuation (\(best.projectedText) vs \(best.resolvedReplacementText))"),
+                winning: best,
+                candidates: scored
+            )
         }
 
         // 8. Typo Shield: if the typed word is a 1-edit typo of a real word in the current layout
@@ -385,6 +406,8 @@ public struct LanguageDetector: Sendable {
         let scoredOthers = otherLanguages
             .map {
                 scoreCandidate(
+                    entries: entries,
+                    originalText: entries.map(\.character).joined(),
                     projected: projections[$0] ?? "",
                     language: $0,
                     recentContext: [],
@@ -405,6 +428,92 @@ public struct LanguageDetector: Sendable {
     // MARK: - Candidate Scoring
 
     private func scoreCandidate(
+        entries: [KeystrokeEntry],
+        originalText: String,
+        projected: String,
+        language: SupportedLanguage,
+        recentContext: [String],
+        previousAmbiguousEntries: [KeystrokeEntry]?,
+        mapper: KeycodeLayoutMapper,
+        oracle: any LinguisticOracle,
+        checkTypoShield: Bool
+    ) -> CandidateScore {
+        let baseScore = evaluateSingleProjection(
+            projected: projected,
+            language: language,
+            recentContext: recentContext,
+            previousAmbiguousEntries: previousAmbiguousEntries,
+            mapper: mapper,
+            oracle: oracle,
+            checkTypoShield: checkTypoShield
+        )
+
+        // Trailing punctuation preservation & ambiguity guard:
+        // On Russian/Hebrew layouts, EN punctuation keys (`.`, `,`, `;`, `:`, `'`) map to letters (`ю`, `б`, `ж`, `э`, `ת`, `ץ`, `ף`).
+        // Example 1 (`ghbdtn,` on EN -> RU): full projection `приветб` is NOT a word, while stem `привет` IS -> resolve as `"привет,"`!
+        // Example 2 (`levf.` on EN -> RU): full projection `думаю` IS a word AND stem `дума` IS ALSO a word -> genuinely ambiguous!
+        let dualRoleTrailingPunct: Set<Character> = [",", ".", ";", ":", "'"]
+        if entries.count >= 4,
+           let lastOriginalChar = originalText.last,
+           dualRoleTrailingPunct.contains(lastOriginalChar),
+           let lastProjectedChar = projected.last,
+           isLetter(lastProjectedChar, in: language) {
+            let stemEntries = Array(entries.dropLast())
+            let stemProjected = mapper.project(stemEntries, to: language)
+            let stemScore = evaluateSingleProjection(
+                projected: stemProjected,
+                language: language,
+                recentContext: recentContext,
+                previousAmbiguousEntries: previousAmbiguousEntries,
+                mapper: mapper,
+                oracle: oracle,
+                checkTypoShield: false
+            )
+
+            let fullIsWord = baseScore.isStructurallyValid && baseScore.isAnyDictionaryMatch
+            let stemIsWord = stemScore.isStructurallyValid && stemScore.isAnyDictionaryMatch
+
+            if fullIsWord && stemIsWord {
+                // Both `думаю` and `дума.` are valid words -> flag as ambiguous so auto-switch stays safe.
+                return CandidateScore(
+                    language: language,
+                    projectedText: baseScore.projectedText,
+                    cleanedWord: baseScore.cleanedWord,
+                    resolvedReplacementText: stemProjected + String(lastOriginalChar),
+                    score: baseScore.score,
+                    isDictionaryMatch: baseScore.isDictionaryMatch,
+                    isSystemDictionaryMatch: baseScore.isSystemDictionaryMatch,
+                    isTypoProtected: baseScore.isTypoProtected,
+                    mlConfidence: baseScore.mlConfidence,
+                    isStructurallyValid: baseScore.isStructurallyValid,
+                    strippedPunctuation: true,
+                    isAmbiguousTrailingPunctuation: true,
+                    note: "Ambiguous trailing '\(lastOriginalChar)'"
+                )
+            } else if stemIsWord && !fullIsWord {
+                // Stem is a real word (`привет`), full (`приветб`) is not -> preserve trailing punctuation (`привет,`)!
+                return CandidateScore(
+                    language: language,
+                    projectedText: stemProjected + String(lastOriginalChar),
+                    cleanedWord: stemScore.cleanedWord,
+                    resolvedReplacementText: stemProjected + String(lastOriginalChar),
+                    score: stemScore.score,
+                    isDictionaryMatch: stemScore.isDictionaryMatch,
+                    isSystemDictionaryMatch: stemScore.isSystemDictionaryMatch,
+                    isTypoProtected: stemScore.isTypoProtected,
+                    mlConfidence: stemScore.mlConfidence,
+                    isStructurallyValid: true,
+                    strippedPunctuation: true,
+                    isAmbiguousTrailingPunctuation: false,
+                    note: "Preserved trailing '\(lastOriginalChar)'"
+                )
+            }
+        }
+
+        return baseScore
+    }
+
+    private func evaluateSingleProjection(
         projected: String,
         language: SupportedLanguage,
         recentContext: [String],

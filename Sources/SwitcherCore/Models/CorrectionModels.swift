@@ -3,6 +3,8 @@ import Foundation
 /// Configurable hotkey presets for manually converting the last typed word (Phase 3).
 public enum ConvertLastWordHotkeyPreset: String, CaseIterable, Codable, Identifiable, Sendable {
     case commandShiftZ = "command_shift_z"
+    case singleRightOption = "single_right_option"
+    case singleLeftOption = "single_left_option"
     case optionShiftSpace = "option_shift_space"
     case pauseBreakF15 = "pause_break_f15"
     case disabled = "disabled"
@@ -12,6 +14,8 @@ public enum ConvertLastWordHotkeyPreset: String, CaseIterable, Codable, Identifi
     public var title: String {
         switch self {
         case .commandShiftZ: return "Command + Shift + Z (⌘ ⇧ Z)"
+        case .singleRightOption: return "Single-Tap Right Option (Right ⌥)"
+        case .singleLeftOption: return "Single-Tap Left Option (Left ⌥)"
         case .optionShiftSpace: return "Option + Shift + Space (⌥ ⇧ Space)"
         case .pauseBreakF15: return "Pause / Break (F15)"
         case .disabled: return "Disabled"
@@ -21,6 +25,8 @@ public enum ConvertLastWordHotkeyPreset: String, CaseIterable, Codable, Identifi
     public var shortLabel: String {
         switch self {
         case .commandShiftZ: return "⌘ ⇧ Z"
+        case .singleRightOption: return "Right ⌥"
+        case .singleLeftOption: return "Left ⌥"
         case .optionShiftSpace: return "⌥ ⇧ Space"
         case .pauseBreakF15: return "F15"
         case .disabled: return "Off"
@@ -31,15 +37,12 @@ public enum ConvertLastWordHotkeyPreset: String, CaseIterable, Codable, Identifi
         let relevant = modifiers.intersection([.shift, .control, .option, .command])
         switch self {
         case .commandShiftZ:
-            // kVK_ANSI_Z == 6
             return keyCode == 6 && relevant == [.command, .shift]
         case .optionShiftSpace:
-            // kVK_Space == 49
             return keyCode == 49 && relevant == [.option, .shift]
         case .pauseBreakF15:
-            // kVK_F15 == 113 (Pause/Break on PC keyboards connected to macOS)
             return keyCode == 113 && relevant.isEmpty
-        case .disabled:
+        case .singleRightOption, .singleLeftOption, .disabled:
             return false
         }
     }

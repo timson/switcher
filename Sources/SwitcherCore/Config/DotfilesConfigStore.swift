@@ -11,9 +11,11 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
         public var customCycleShortcut: CustomShortcut?
         public var customConvertShortcut: CustomShortcut?
         public var customUndoShortcut: CustomShortcut?
+        public var directLanguageHotkeys: DirectLanguageHotkeyPreset
         public var doubleTapIntervalMs: Double
         public var isAutoSwitchEnabled: Bool
         public var isRetroactiveAutoCorrectEnabled: Bool
+        public var fixDoubleCapitals: Bool
         public var isQuickBackspaceUndoEnabled: Bool
         public var textInjectionMethod: TextInjectionMethod
         public var detectionSensitivity: DetectionSensitivity
@@ -38,9 +40,11 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             customCycleShortcut: CustomShortcut? = nil,
             customConvertShortcut: CustomShortcut? = nil,
             customUndoShortcut: CustomShortcut? = nil,
+            directLanguageHotkeys: DirectLanguageHotkeyPreset = .disabled,
             doubleTapIntervalMs: Double,
             isAutoSwitchEnabled: Bool,
             isRetroactiveAutoCorrectEnabled: Bool,
+            fixDoubleCapitals: Bool = false,
             isQuickBackspaceUndoEnabled: Bool,
             textInjectionMethod: TextInjectionMethod,
             detectionSensitivity: DetectionSensitivity,
@@ -64,9 +68,11 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             self.customCycleShortcut = customCycleShortcut
             self.customConvertShortcut = customConvertShortcut
             self.customUndoShortcut = customUndoShortcut
+            self.directLanguageHotkeys = directLanguageHotkeys
             self.doubleTapIntervalMs = doubleTapIntervalMs
             self.isAutoSwitchEnabled = isAutoSwitchEnabled
             self.isRetroactiveAutoCorrectEnabled = isRetroactiveAutoCorrectEnabled
+            self.fixDoubleCapitals = fixDoubleCapitals
             self.isQuickBackspaceUndoEnabled = isQuickBackspaceUndoEnabled
             self.textInjectionMethod = textInjectionMethod
             self.detectionSensitivity = detectionSensitivity
@@ -87,8 +93,8 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case cycleHotkey, convertLastWordHotkey, undoAutoSwitchHotkey
-            case customCycleShortcut, customConvertShortcut, customUndoShortcut
-            case doubleTapIntervalMs, isAutoSwitchEnabled, isRetroactiveAutoCorrectEnabled
+            case customCycleShortcut, customConvertShortcut, customUndoShortcut, directLanguageHotkeys
+            case doubleTapIntervalMs, isAutoSwitchEnabled, isRetroactiveAutoCorrectEnabled, fixDoubleCapitals
             case isQuickBackspaceUndoEnabled, textInjectionMethod, detectionSensitivity
             case minimumWordLength, useOnDeviceAI, enableTypoShield
             case autoEnglishInLaunchersAndSearch, rememberLayoutPerApp, playSoundOnAutoCorrect
@@ -104,9 +110,11 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             customCycleShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customCycleShortcut)
             customConvertShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customConvertShortcut)
             customUndoShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customUndoShortcut)
+            directLanguageHotkeys = try c.decodeIfPresent(DirectLanguageHotkeyPreset.self, forKey: .directLanguageHotkeys) ?? .disabled
             doubleTapIntervalMs = try c.decode(Double.self, forKey: .doubleTapIntervalMs)
             isAutoSwitchEnabled = try c.decode(Bool.self, forKey: .isAutoSwitchEnabled)
             isRetroactiveAutoCorrectEnabled = try c.decode(Bool.self, forKey: .isRetroactiveAutoCorrectEnabled)
+            fixDoubleCapitals = try c.decodeIfPresent(Bool.self, forKey: .fixDoubleCapitals) ?? false
             isQuickBackspaceUndoEnabled = try c.decode(Bool.self, forKey: .isQuickBackspaceUndoEnabled)
             textInjectionMethod = try c.decode(TextInjectionMethod.self, forKey: .textInjectionMethod)
             detectionSensitivity = try c.decode(DetectionSensitivity.self, forKey: .detectionSensitivity)
@@ -220,9 +228,11 @@ public struct DotfilesConfigStore: Sendable {
             customCycleShortcut: settings.customCycleShortcut,
             customConvertShortcut: settings.customConvertShortcut,
             customUndoShortcut: settings.customUndoShortcut,
+            directLanguageHotkeys: settings.directLanguageHotkeys,
             doubleTapIntervalMs: settings.doubleTapIntervalMs,
             isAutoSwitchEnabled: settings.isAutoSwitchEnabled,
             isRetroactiveAutoCorrectEnabled: settings.isRetroactiveAutoCorrectEnabled,
+            fixDoubleCapitals: settings.fixDoubleCapitals,
             isQuickBackspaceUndoEnabled: settings.isQuickBackspaceUndoEnabled,
             textInjectionMethod: settings.textInjectionMethod,
             detectionSensitivity: settings.detectionSensitivity,
@@ -267,9 +277,11 @@ public struct DotfilesConfigStore: Sendable {
         settings.customCycleShortcut = s.customCycleShortcut
         settings.customConvertShortcut = s.customConvertShortcut
         settings.customUndoShortcut = s.customUndoShortcut
+        settings.directLanguageHotkeys = s.directLanguageHotkeys
         settings.doubleTapIntervalMs = s.doubleTapIntervalMs
         settings.isAutoSwitchEnabled = s.isAutoSwitchEnabled
         settings.isRetroactiveAutoCorrectEnabled = s.isRetroactiveAutoCorrectEnabled
+        settings.fixDoubleCapitals = s.fixDoubleCapitals
         settings.isQuickBackspaceUndoEnabled = s.isQuickBackspaceUndoEnabled
         settings.textInjectionMethod = s.textInjectionMethod
         settings.detectionSensitivity = s.detectionSensitivity

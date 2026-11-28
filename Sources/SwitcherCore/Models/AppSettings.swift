@@ -10,10 +10,12 @@ public final class AppSettings: ObservableObject {
         static let customCycleShortcut = "switcher.customCycleShortcut"
         static let customConvertShortcut = "switcher.customConvertShortcut"
         static let customUndoShortcut = "switcher.customUndoShortcut"
+        static let directLanguageHotkeys = "switcher.directLanguageHotkeys"
         static let doubleTapIntervalMs = "switcher.doubleTapIntervalMs"
         static let isPaused = "switcher.isPaused"
         static let isAutoSwitchEnabled = "switcher.isAutoSwitchEnabled"
         static let isRetroactiveAutoCorrectEnabled = "switcher.isRetroactiveAutoCorrectEnabled"
+        static let fixDoubleCapitals = "switcher.fixDoubleCapitals"
         static let isQuickBackspaceUndoEnabled = "switcher.isQuickBackspaceUndoEnabled"
         static let textInjectionMethod = "switcher.textInjectionMethod"
         static let detectionSensitivity = "switcher.detectionSensitivity"
@@ -76,6 +78,11 @@ public final class AppSettings: ObservableObject {
         customUndoShortcut?.displayLabel ?? undoAutoSwitchHotkey.shortLabel
     }
 
+    /// Optional direct left/right modifier keys (e.g. Left ⌘ = EN, Right ⌘ = Secondary).
+    @Published public var directLanguageHotkeys: DirectLanguageHotkeyPreset {
+        didSet { defaults.set(directLanguageHotkeys.rawValue, forKey: Keys.directLanguageHotkeys) }
+    }
+
     /// Maximum interval in milliseconds between two Shift releases for double-tap Shift.
     @Published public var doubleTapIntervalMs: Double {
         didSet { defaults.set(doubleTapIntervalMs, forKey: Keys.doubleTapIntervalMs) }
@@ -94,6 +101,11 @@ public final class AppSettings: ObservableObject {
     /// Enables Phase 3 retroactive deletion & re-typing of the mistyped word when auto-switch fires.
     @Published public var isRetroactiveAutoCorrectEnabled: Bool {
         didSet { defaults.set(isRetroactiveAutoCorrectEnabled, forKey: Keys.isRetroactiveAutoCorrectEnabled) }
+    }
+
+    /// Fixes accidental double capitals (`ПРивет` -> `Привет`, `HEllo` -> `Hello`) on word boundary.
+    @Published public var fixDoubleCapitals: Bool {
+        didSet { defaults.set(fixDoubleCapitals, forKey: Keys.fixDoubleCapitals) }
     }
 
     /// Allows pressing plain Backspace immediately after an auto-correction to revert it and ignore that word.
@@ -230,6 +242,13 @@ public final class AppSettings: ObservableObject {
         self.customConvertShortcut = Self.loadCodable(CustomShortcut.self, forKey: Keys.customConvertShortcut, from: defaults)
         self.customUndoShortcut = Self.loadCodable(CustomShortcut.self, forKey: Keys.customUndoShortcut, from: defaults)
 
+        if let rawDirect = defaults.string(forKey: Keys.directLanguageHotkeys),
+           let parsedDirect = DirectLanguageHotkeyPreset(rawValue: rawDirect) {
+            self.directLanguageHotkeys = parsedDirect
+        } else {
+            self.directLanguageHotkeys = .disabled
+        }
+
         let storedInterval = defaults.double(forKey: Keys.doubleTapIntervalMs)
         self.doubleTapIntervalMs = storedInterval > 0 ? storedInterval : 350
 
@@ -246,6 +265,8 @@ public final class AppSettings: ObservableObject {
         } else {
             self.isRetroactiveAutoCorrectEnabled = true
         }
+
+        self.fixDoubleCapitals = defaults.bool(forKey: Keys.fixDoubleCapitals)
 
         if defaults.object(forKey: Keys.isQuickBackspaceUndoEnabled) != nil {
             self.isQuickBackspaceUndoEnabled = defaults.bool(forKey: Keys.isQuickBackspaceUndoEnabled)

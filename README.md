@@ -35,9 +35,10 @@ A lightweight, native macOS 14+ menu bar utility written in Swift (`SwiftUI` + `
 
 | Action | Default Shortcut | Configurable Options |
 |---|---|---|
-| Cycle Layout (`EN` → `RU` → `HE`) | `⌥ Space` | `⌥ Space`, `⇧ ⇧` (Double-Tap Shift), `⌃ Space`, `⌘ ⇧ Space`, Off |
-| Convert Last Word | `⌘ ⇧ Z` | `⌘ ⇧ Z`, `⌥ ⇧ Space`, `Pause / Break (F15)`, Off |
-| Undo Last Auto-Switch | Immediate `Backspace` or `⌃ ⌥ Z` | `⌃ ⌥ Z`, `⌘ ⌥ Z`, Off |
+| Cycle Layout (`EN` → `RU` → `HE`) | `⌥ Space` | `⌥ Space`, `⇧ ⇧`, `⌃ ⇧`, `⌘ ⇧`, `⌥ ⇧`, `⌃ Space`, `⌘ ⇧ Space`, Custom Recorder, Off |
+| Direct Left / Right Language Keys | Off | `Left ⌘ = EN / Right ⌘ = Secondary`, `Left/Right ⌥`, `Left/Right ⇧`, Off |
+| Convert Last Word / Selection | `⌘ ⇧ Z` | `⌘ ⇧ Z`, `Right ⌥`, `Left ⌥`, `⌥ ⇧ Space`, `Pause / Break (F15)`, Custom Recorder, Off |
+| Undo Last Auto-Switch | Immediate `Backspace` or `⌃ ⌥ Z` | `⌃ ⌥ Z`, `⌘ ⌥ Z`, Custom Recorder, Off |
 
 ---
 

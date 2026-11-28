@@ -2,6 +2,16 @@
 
 All notable changes to **Switcher** are documented in this file.
 
+## [0.8.0] - 2026-11-28
+
+### Added
+- **Trailing Punctuation Preservation & Ambiguity Guard:** Mistyped words with trailing punctuation like `ghbdtn,` now cleanly rewrite to `привет,` (preserving the `,` instead of mapping it to `б`), while genuinely ambiguous tails like `levf.` (`думаю` vs. `дума.`) are skipped for manual decision.
+- **Text-Caret Floating Micro-HUD (`AXBoundsForRangeAttribute`):** Anchors the brief `EN → RU` pill directly above the active text caret (falling back to Top Center in custom-rendered canvases like VS Code) and dismisses immediately as soon as you start typing.
+- **Modifier-Only & Direct Left/Right Language Hotkeys (`ModifierTriggerDetector`):** Supports Windows-style modifier chords (`⌃ ⇧`, `⌘ ⇧`, `⌥ ⇧`), single-tap **Right `⌥` / Left `⌥`** to convert the last word, and direct **Left = EN / Right = Secondary** modifier keys (`⌘`, `⌥`, or `⇧`).
+- **Hardcoded Password Manager Protection:** `Apple Passwords`, `Keychain Access`, `1Password`, `Bitwarden`, `KeePassXC`, `Dashlane`, `Enpass`, and `LastPass` are unconditionally excluded from auto-switching.
+- **Brand Dictionary, Double-Capital Fix & Friendly "Always Convert":** Built-in brand/product lexicon (`GitHub`, `ChatGPT`, `Telegram`, `iPhone`, etc.), optional `ПРивет` → `Привет` / `HEllo` → `Hello` fixer (`DoubleCapitalFixer`), and target-word **Always Convert** entry in Preferences.
+- **On-Demand GitHub Update Checker & Homebrew Cask Formula:** Manual *Check for Updates…* button in Preferences and ready-to-publish Cask definition at `packaging/homebrew/switcher.rb`.
+
 ## [0.7.0] - 2026-11-28
 
 ### Added

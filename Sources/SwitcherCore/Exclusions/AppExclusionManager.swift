@@ -139,6 +139,27 @@ public final class AppExclusionManager: ObservableObject {
         refreshFrontmostApp()
     }
 
+    /// Password managers unconditionally excluded from automatic switching for maximum security.
+    /// These cannot be removed by user edits and protect even non-SecureInput fields inside vaults.
+    public static let protectedPasswordManagerBundleIDs: Set<String> = [
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "in.sinew.Enpass-Desktop",
+        "com.dashlane.Dashlane",
+        "com.lastpass.LastPass"
+    ]
+
+    /// True if `bundleIdentifier` belongs to a hardcoded password manager.
+    public static func isProtectedPasswordManager(bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        let lower = bundleIdentifier.lowercased()
+        return protectedPasswordManagerBundleIDs.contains { $0.lowercased() == lower }
+    }
+
     /// Matching enabled policy rule for `bundleIdentifier`, if any.
     public func activeRule(for bundleIdentifier: String) -> ExcludedAppRule? {
         rules.first { $0.matches(bundleIdentifier: bundleIdentifier) }
@@ -152,17 +173,24 @@ public final class AppExclusionManager: ObservableObject {
 
     /// Active switching mode for the current frontmost application.
     public var frontmostSwitchMode: AppSwitchMode {
-        frontmostRule?.mode ?? .autoSwitch
+        if Self.isProtectedPasswordManager(bundleIdentifier: frontmostBundleID) {
+            return .suspendAutoSwitch
+        }
+        return frontmostRule?.mode ?? .autoSwitch
     }
 
     /// True if auto-switching is suspended in the current frontmost application.
     public var isFrontmostAppExcluded: Bool {
-        frontmostSwitchMode.suspendsAutoSwitching
+        Self.isProtectedPasswordManager(bundleIdentifier: frontmostBundleID)
+            || frontmostSwitchMode.suspendsAutoSwitching
     }
 
     /// True if `bundleIdentifier` has an active policy suspending auto-switching.
     public func isExcluded(bundleIdentifier: String) -> Bool {
-        activeRule(for: bundleIdentifier)?.mode.suspendsAutoSwitching ?? false
+        if Self.isProtectedPasswordManager(bundleIdentifier: bundleIdentifier) {
+            return true
+        }
+        return activeRule(for: bundleIdentifier)?.mode.suspendsAutoSwitching ?? false
     }
 
     /// Effective languages available for manual cycling (`⌥ Space` / `⌘ ⇧ Z`) in the current app.
