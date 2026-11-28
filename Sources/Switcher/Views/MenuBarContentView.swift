@@ -119,7 +119,7 @@ struct MenuBarContentView: View {
                         controller.selectLanguage(language)
                     } label: {
                         VStack(spacing: 2) {
-                            Text(language.badge)
+                            Text(language.formattedBadge(showFlag: controller.settings.showLanguageFlags))
                                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                             Text(language.nativeName)
                                 .font(.system(size: 10))

@@ -28,6 +28,26 @@ public enum SupportedLanguage: String, CaseIterable, Codable, Identifiable, Send
         rawValue.uppercased()
     }
 
+    /// Optional country/region flag emoji for quick visual recognition.
+    public var flagEmoji: String {
+        switch self {
+        case .english: return "🇺🇸"
+        case .russian: return "🇷🇺"
+        case .hebrew: return "🇮🇱"
+        case .ukrainian: return "🇺🇦"
+        case .arabic: return "🇸🇦"
+        case .german: return "🇩🇪"
+        case .french: return "🇫🇷"
+        case .spanish: return "🇪🇸"
+        case .polish: return "🇵🇱"
+        }
+    }
+
+    /// Formats the language badge optionally prefixed with its flag emoji.
+    public func formattedBadge(showFlag: Bool) -> String {
+        showFlag ? "\(flagEmoji) \(badge)" : badge
+    }
+
     /// Human-readable display name.
     public var displayName: String {
         switch self {

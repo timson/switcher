@@ -15,13 +15,15 @@ final class MicroHUDController {
         from previousLanguage: SupportedLanguage?,
         to targetLanguage: SupportedLanguage,
         subtitle: String? = nil,
+        showFlags: Bool = false,
         position: MicroHUDPosition = .topCenter
     ) {
+        let targetText = targetLanguage.formattedBadge(showFlag: showFlags)
         let title: String
         if let previousLanguage, previousLanguage != targetLanguage {
-            title = "\(previousLanguage.badge) → \(targetLanguage.badge)"
+            title = "\(previousLanguage.formattedBadge(showFlag: showFlags)) → \(targetText)"
         } else {
-            title = targetLanguage.badge
+            title = targetText
         }
         show(title: title, subtitle: subtitle, position: position)
     }

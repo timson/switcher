@@ -7,6 +7,8 @@ All notable changes to **Switcher** are documented in this file.
 ### Added
 - **Custom Keyboard Shortcut Recorder (`CustomShortcut` + `ShortcutRecorderController`):** Record any arbitrary key combination (including `F1–F20` or any `⌘`/`⌥`/`⌃` combo) for **Cycle Layout**, **Convert Last Word**, and **Undo Auto-Switch** directly in Preferences, persisted to `UserDefaults` and `~/.config/switcher/config.json`.
 - **Floating Micro-HUD (`MicroHUDController`):** Optional sleek, non-focus-stealing frosted-glass pill (`EN → RU`) shown briefly (~420 ms) on layout switches, configurable between **Top Center** and **Near Mouse Cursor** with a live **Preview** button in Preferences.
+- **Native App Icon & Optional Language Flags:** Added minimalist macOS app icon (`assets/AppIcon-1024.png` → `AppIcon.icns`) and an optional toggle to display country flags (`🇺🇸 EN`, `🇷🇺 RU`, `🇮🇱 HE`, etc.) across the menu bar, HUD, and Preferences.
+- **Polished 5-Tab Preferences Window:** Redesigned Settings with a native macOS sidebar (*General*, *Languages*, *Shortcuts*, *Apps*, *Dictionary & CLI*).
 
 ## [0.6.0] - 2026-11-28
 

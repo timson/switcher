@@ -46,6 +46,12 @@ struct Phase7CustomShortcutsAndHUDTests {
         settingsA.customConvertShortcut = customConvert
         settingsA.showMicroHUD = true
         settingsA.microHUDPosition = .nearCursor
+        settingsA.showLanguageFlags = false
+
+        #expect(SupportedLanguage.english.formattedBadge(showFlag: true) == "🇺🇸 EN")
+        #expect(SupportedLanguage.russian.formattedBadge(showFlag: true) == "🇷🇺 RU")
+        #expect(SupportedLanguage.hebrew.formattedBadge(showFlag: true) == "🇮🇱 HE")
+        #expect(SupportedLanguage.english.formattedBadge(showFlag: false) == "EN")
 
         #expect(settingsA.effectiveCycleHotkeyLabel == "⌥ Tab")
         #expect(settingsA.effectiveConvertHotkeyLabel == "F18")
@@ -82,5 +88,6 @@ struct Phase7CustomShortcutsAndHUDTests {
         #expect(settingsB.customConvertShortcut == customConvert)
         #expect(settingsB.showMicroHUD == true)
         #expect(settingsB.microHUDPosition == .nearCursor)
+        #expect(settingsB.showLanguageFlags == false)
     }
 }

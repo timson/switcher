@@ -26,6 +26,7 @@ public final class AppSettings: ObservableObject {
         static let playSoundOnAutoCorrect = "switcher.playSoundOnAutoCorrect"
         static let showMicroHUD = "switcher.showMicroHUD"
         static let microHUDPosition = "switcher.microHUDPosition"
+        static let showLanguageFlags = "switcher.showLanguageFlags"
         static let enabledLanguages = "switcher.enabledLanguages"
         static let autoSwitchLanguages = "switcher.autoSwitchLanguages"
         static let preferredSourceIDs = "switcher.preferredSourceIDs"
@@ -160,6 +161,11 @@ public final class AppSettings: ObservableObject {
     /// Position for the floating Micro-HUD pill.
     @Published public var microHUDPosition: MicroHUDPosition {
         didSet { defaults.set(microHUDPosition.rawValue, forKey: Keys.microHUDPosition) }
+    }
+
+    /// Shows optional country flags next to language badges in the menu bar, HUD, and Preferences.
+    @Published public var showLanguageFlags: Bool {
+        didSet { defaults.set(showLanguageFlags, forKey: Keys.showLanguageFlags) }
     }
 
     /// Ordered list of languages included in manual hotkey cycling (`⌥ Space` / `⌘ ⇧ Z`).
@@ -298,6 +304,12 @@ public final class AppSettings: ObservableObject {
             self.microHUDPosition = parsedPos
         } else {
             self.microHUDPosition = .topCenter
+        }
+
+        if defaults.object(forKey: Keys.showLanguageFlags) != nil {
+            self.showLanguageFlags = defaults.bool(forKey: Keys.showLanguageFlags)
+        } else {
+            self.showLanguageFlags = true
         }
 
         if let storedLangs = defaults.stringArray(forKey: Keys.enabledLanguages) {

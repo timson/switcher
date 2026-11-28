@@ -25,6 +25,7 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
         public var playSoundOnAutoCorrect: Bool
         public var showMicroHUD: Bool
         public var microHUDPosition: MicroHUDPosition
+        public var showLanguageFlags: Bool
         public var showBufferDiagnostics: Bool
         public var cycleLanguages: [SupportedLanguage]
         public var autoSwitchLanguages: [SupportedLanguage]
@@ -51,6 +52,7 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             playSoundOnAutoCorrect: Bool,
             showMicroHUD: Bool = true,
             microHUDPosition: MicroHUDPosition = .topCenter,
+            showLanguageFlags: Bool = true,
             showBufferDiagnostics: Bool,
             cycleLanguages: [SupportedLanguage],
             autoSwitchLanguages: [SupportedLanguage],
@@ -76,6 +78,7 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             self.playSoundOnAutoCorrect = playSoundOnAutoCorrect
             self.showMicroHUD = showMicroHUD
             self.microHUDPosition = microHUDPosition
+            self.showLanguageFlags = showLanguageFlags
             self.showBufferDiagnostics = showBufferDiagnostics
             self.cycleLanguages = cycleLanguages
             self.autoSwitchLanguages = autoSwitchLanguages
@@ -89,7 +92,7 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             case isQuickBackspaceUndoEnabled, textInjectionMethod, detectionSensitivity
             case minimumWordLength, useOnDeviceAI, enableTypoShield
             case autoEnglishInLaunchersAndSearch, rememberLayoutPerApp, playSoundOnAutoCorrect
-            case showMicroHUD, microHUDPosition, showBufferDiagnostics
+            case showMicroHUD, microHUDPosition, showLanguageFlags, showBufferDiagnostics
             case cycleLanguages, autoSwitchLanguages, preferredSourceIDs
         }
 
@@ -115,6 +118,7 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             playSoundOnAutoCorrect = try c.decode(Bool.self, forKey: .playSoundOnAutoCorrect)
             showMicroHUD = try c.decodeIfPresent(Bool.self, forKey: .showMicroHUD) ?? true
             microHUDPosition = try c.decodeIfPresent(MicroHUDPosition.self, forKey: .microHUDPosition) ?? .topCenter
+            showLanguageFlags = try c.decodeIfPresent(Bool.self, forKey: .showLanguageFlags) ?? true
             showBufferDiagnostics = try c.decode(Bool.self, forKey: .showBufferDiagnostics)
             cycleLanguages = try c.decode([SupportedLanguage].self, forKey: .cycleLanguages)
             autoSwitchLanguages = try c.decode([SupportedLanguage].self, forKey: .autoSwitchLanguages)
@@ -230,6 +234,7 @@ public struct DotfilesConfigStore: Sendable {
             playSoundOnAutoCorrect: settings.playSoundOnAutoCorrect,
             showMicroHUD: settings.showMicroHUD,
             microHUDPosition: settings.microHUDPosition,
+            showLanguageFlags: settings.showLanguageFlags,
             showBufferDiagnostics: settings.showBufferDiagnostics,
             cycleLanguages: settings.cycleLanguages,
             autoSwitchLanguages: settings.autoSwitchLanguages,
@@ -276,6 +281,7 @@ public struct DotfilesConfigStore: Sendable {
         settings.playSoundOnAutoCorrect = s.playSoundOnAutoCorrect
         settings.showMicroHUD = s.showMicroHUD
         settings.microHUDPosition = s.microHUDPosition
+        settings.showLanguageFlags = s.showLanguageFlags
         settings.showBufferDiagnostics = s.showBufferDiagnostics
         if !s.cycleLanguages.isEmpty {
             settings.cycleLanguages = s.cycleLanguages

@@ -27,11 +27,19 @@ struct PreferencesView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(controller.menuBarBadge)
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .frame(width: 30, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.16)))
-                    .foregroundStyle(Color.accentColor)
+                if let appIcon = NSApp.applicationIconImage {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    Text(controller.menuBarBadge)
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .frame(width: 30, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.16)))
+                        .foregroundStyle(Color.accentColor)
+                }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Switcher")
@@ -179,6 +187,11 @@ struct PreferencesView: View {
             }
 
             Section("Visual & Audio Feedback") {
+                Toggle("Show country flags next to language codes (🇺🇸 EN / 🇷🇺 RU / 🇮🇱 HE)", isOn: Binding(
+                    get: { controller.settings.showLanguageFlags },
+                    set: { controller.settings.showLanguageFlags = $0 }
+                ))
+
                 Toggle("Show floating Micro-HUD pill (EN → RU) on switch", isOn: Binding(
                     get: { controller.settings.showMicroHUD },
                     set: { controller.settings.showMicroHUD = $0 }
@@ -237,9 +250,10 @@ struct PreferencesView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
-                            Text(language.badge)
+                            Text(language.formattedBadge(showFlag: controller.settings.showLanguageFlags))
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .frame(width: 28, height: 22)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 28, minHeight: 22)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.14)))
 
                             VStack(alignment: .leading, spacing: 1) {

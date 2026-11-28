@@ -150,7 +150,8 @@ final class AppController: ObservableObject {
     }
 
     var menuBarBadge: String {
-        currentLanguage?.badge ?? "--"
+        guard let currentLanguage else { return "--" }
+        return currentLanguage.formattedBadge(showFlag: settings.showLanguageFlags)
     }
 
     var canUndoLastAutoSwitch: Bool {
@@ -250,7 +251,13 @@ final class AppController: ObservableObject {
     func previewMicroHUD() {
         let current = inputSources.currentLanguage ?? .english
         let next = SupportedLanguage.nextLanguage(after: current, in: visibleLanguages) ?? .russian
-        microHUD.show(from: current, to: next, subtitle: "Preview", position: settings.microHUDPosition)
+        microHUD.show(
+            from: current,
+            to: next,
+            subtitle: "Preview",
+            showFlags: settings.showLanguageFlags,
+            position: settings.microHUDPosition
+        )
     }
 
     private func showHUDIfEnabled(
@@ -259,7 +266,13 @@ final class AppController: ObservableObject {
         subtitle: String? = nil
     ) {
         guard settings.showMicroHUD else { return }
-        microHUD.show(from: previous, to: target, subtitle: subtitle, position: settings.microHUDPosition)
+        microHUD.show(
+            from: previous,
+            to: target,
+            subtitle: subtitle,
+            showFlags: settings.showLanguageFlags,
+            position: settings.microHUDPosition
+        )
     }
 
     func togglePaused() {

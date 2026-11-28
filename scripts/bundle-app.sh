@@ -29,14 +29,17 @@ BUNDLE_ID="com.switcher.app"
 APP_BUNDLE="${ROOT_DIR}/build/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
+RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+ICON_PNG="${ROOT_DIR}/assets/AppIcon-1024.png"
+ICON_ICNS="${RESOURCES_DIR}/AppIcon.icns"
 
-RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION" 2>/dev/null || echo "0.4.0")}"
+RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION" 2>/dev/null || echo "0.7.0")}"
 APP_SHORT_VERSION="${RAW_VERSION#v}"
 BUILD_NUMBER="${APP_BUILD_NUMBER:-$(date +%Y%m%d%H)}"
 
 cd "${ROOT_DIR}"
 rm -rf "${APP_BUNDLE}"
-mkdir -p "${MACOS_DIR}"
+mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 if [[ "${UNIVERSAL}" == "true" ]]; then
     echo "==> Building ${APP_NAME} (${CONFIG}, Universal: arm64 + x86_64)..."
@@ -67,6 +70,27 @@ fi
 
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
+# Generate multi-resolution macOS AppIcon.icns from assets/AppIcon-1024.png if present.
+ICON_PLIST_ENTRY=""
+if [[ -f "${ICON_PNG}" ]]; then
+    echo "==> Generating AppIcon.icns from ${ICON_PNG}..."
+    ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+    mkdir -p "${ICONSET_DIR}"
+    sips -z 16 16     "${ICON_PNG}" --out "${ICONSET_DIR}/icon_16x16.png"      >/dev/null
+    sips -z 32 32     "${ICON_PNG}" --out "${ICONSET_DIR}/icon_16x16@2x.png"   >/dev/null
+    sips -z 32 32     "${ICON_PNG}" --out "${ICONSET_DIR}/icon_32x32.png"      >/dev/null
+    sips -z 64 64     "${ICON_PNG}" --out "${ICONSET_DIR}/icon_32x32@2x.png"   >/dev/null
+    sips -z 128 128   "${ICON_PNG}" --out "${ICONSET_DIR}/icon_128x128.png"    >/dev/null
+    sips -z 256 256   "${ICON_PNG}" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null
+    sips -z 256 256   "${ICON_PNG}" --out "${ICONSET_DIR}/icon_256x256.png"    >/dev/null
+    sips -z 512 512   "${ICON_PNG}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
+    sips -z 512 512   "${ICON_PNG}" --out "${ICONSET_DIR}/icon_512x512.png"    >/dev/null
+    sips -z 1024 1024 "${ICON_PNG}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
+    iconutil -c icns "${ICONSET_DIR}" -o "${ICON_ICNS}"
+    rm -rf "$(dirname "${ICONSET_DIR}")"
+    ICON_PLIST_ENTRY=$'    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>'
+fi
+
 echo "==> Writing Info.plist (version ${APP_SHORT_VERSION}, build ${BUILD_NUMBER})..."
 cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -79,6 +103,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+${ICON_PLIST_ENTRY}
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
