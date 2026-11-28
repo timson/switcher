@@ -22,6 +22,9 @@ struct PreferencesView: View {
             controller.refreshInputSources()
             controller.exclusions.refreshFrontmostApp()
         }
+        .onDisappear {
+            controller.shortcutRecorder.stopRecording()
+        }
     }
 
     // MARK: - Sections
@@ -122,6 +125,32 @@ struct PreferencesView: View {
                 )
             )
 
+            Toggle(
+                "Show floating Micro-HUD pill (EN → RU) on layout switch",
+                isOn: Binding(
+                    get: { controller.settings.showMicroHUD },
+                    set: { controller.settings.showMicroHUD = $0 }
+                )
+            )
+
+            if controller.settings.showMicroHUD {
+                HStack {
+                    Picker("Micro-HUD Position", selection: Binding(
+                        get: { controller.settings.microHUDPosition },
+                        set: { controller.settings.microHUDPosition = $0 }
+                    )) {
+                        ForEach(MicroHUDPosition.allCases) { pos in
+                            Text(pos.title).tag(pos)
+                        }
+                    }
+
+                    Button("Preview") {
+                        controller.previewMicroHUD()
+                    }
+                    .controlSize(.small)
+                }
+            }
+
             Picker("Detection Sensitivity", selection: Binding(
                 get: { controller.settings.detectionSensitivity },
                 set: { controller.settings.detectionSensitivity = $0 }
@@ -163,7 +192,7 @@ struct PreferencesView: View {
                 )
             )
 
-            Picker("Convert Last Word Hotkey", selection: Binding(
+            Picker("Convert Last Word Preset", selection: Binding(
                 get: { controller.settings.convertLastWordHotkey },
                 set: { controller.settings.convertLastWordHotkey = $0 }
             )) {
@@ -171,8 +200,18 @@ struct PreferencesView: View {
                     Text(preset.title).tag(preset)
                 }
             }
+            .disabled(controller.settings.customConvertShortcut != nil)
 
-            Picker("Undo Auto-Switch Hotkey", selection: Binding(
+            ShortcutRecorderRow(
+                label: "Custom Convert Shortcut",
+                slot: .convertLastWord,
+                currentCustom: controller.settings.customConvertShortcut,
+                recorder: controller.shortcutRecorder,
+                onRecord: { controller.settings.customConvertShortcut = $0 },
+                onClear: { controller.settings.customConvertShortcut = nil }
+            )
+
+            Picker("Undo Auto-Switch Preset", selection: Binding(
                 get: { controller.settings.undoAutoSwitchHotkey },
                 set: { controller.settings.undoAutoSwitchHotkey = $0 }
             )) {
@@ -180,6 +219,16 @@ struct PreferencesView: View {
                     Text(preset.title).tag(preset)
                 }
             }
+            .disabled(controller.settings.customUndoShortcut != nil)
+
+            ShortcutRecorderRow(
+                label: "Custom Undo Shortcut",
+                slot: .undoAutoSwitch,
+                currentCustom: controller.settings.customUndoShortcut,
+                recorder: controller.shortcutRecorder,
+                onRecord: { controller.settings.customUndoShortcut = $0 },
+                onClear: { controller.settings.customUndoShortcut = nil }
+            )
 
             Picker("Text Injection Method", selection: Binding(
                 get: { controller.settings.textInjectionMethod },
@@ -277,7 +326,7 @@ struct PreferencesView: View {
 
     private var hotkeySection: some View {
         Section("Manual Layout Cycling Hotkey") {
-            Picker("Cycle Hotkey", selection: Binding(
+            Picker("Cycle Hotkey Preset", selection: Binding(
                 get: { controller.settings.cycleHotkey },
                 set: { controller.settings.cycleHotkey = $0 }
             )) {
@@ -285,8 +334,18 @@ struct PreferencesView: View {
                     Text(preset.title).tag(preset)
                 }
             }
+            .disabled(controller.settings.customCycleShortcut != nil)
 
-            if controller.settings.cycleHotkey == .doubleTapShift {
+            ShortcutRecorderRow(
+                label: "Custom Cycle Shortcut",
+                slot: .cycleLayout,
+                currentCustom: controller.settings.customCycleShortcut,
+                recorder: controller.shortcutRecorder,
+                onRecord: { controller.settings.customCycleShortcut = $0 },
+                onClear: { controller.settings.customCycleShortcut = nil }
+            )
+
+            if controller.settings.customCycleShortcut == nil && controller.settings.cycleHotkey == .doubleTapShift {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Double-Tap Window")

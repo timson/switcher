@@ -53,6 +53,8 @@ final class AppController: ObservableObject {
 
     private let languageDetector: LanguageDetector
     private let focusInspector = FocusContextInspector()
+    private let microHUD = MicroHUDController()
+    let shortcutRecorder = ShortcutRecorderController()
     let dotfilesStore = DotfilesConfigStore()
     private var cachedMapper: KeycodeLayoutMapper
     private var typingContext = TypingContextTracker()
@@ -195,6 +197,7 @@ final class AppController: ObservableObject {
     }
 
     func cycleLanguage() {
+        let previous = inputSources.currentLanguage
         let pool = effectiveCycleLanguagesForFrontmostApp
         if let next = inputSources.cycleToNextLanguage(
             allowedLanguages: pool,
@@ -205,10 +208,26 @@ final class AppController: ObservableObject {
             lastConvertibleWord = nil
             typingContext.clear()
             recordLanguageForCurrentApp(next)
+            showHUDIfEnabled(from: previous, to: next)
             logger.info("Cycled layout to \(next.badge, privacy: .public)")
         } else {
             statusError = inputSources.lastSwitchError
         }
+    }
+
+    func previewMicroHUD() {
+        let current = inputSources.currentLanguage ?? .english
+        let next = SupportedLanguage.nextLanguage(after: current, in: visibleLanguages) ?? .russian
+        microHUD.show(from: current, to: next, subtitle: "Preview", position: settings.microHUDPosition)
+    }
+
+    private func showHUDIfEnabled(
+        from previous: SupportedLanguage?,
+        to target: SupportedLanguage,
+        subtitle: String? = nil
+    ) {
+        guard settings.showMicroHUD else { return }
+        microHUD.show(from: previous, to: target, subtitle: subtitle, position: settings.microHUDPosition)
     }
 
     func togglePaused() {
@@ -400,6 +419,7 @@ final class AppController: ObservableObject {
             lastConvertibleWord = nil
             lastAutoCorrection = nil
             recordLanguageForCurrentApp(targetLang)
+            showHUDIfEnabled(from: sourceLang, to: targetLang, subtitle: "Selection")
             lastAutoSwitchSummary = "Selection \(sourceLang.badge) → \(targetLang.badge) (\(selectedText.count) chars)"
             logger.info("Converted selection \(sourceLang.badge, privacy: .public) -> \(targetLang.badge, privacy: .public)")
             return true
@@ -437,6 +457,7 @@ final class AppController: ObservableObject {
 
             let learned = adaptiveLearner.recordManualConversion(from: originalText, to: targetLang)
             recordLanguageForCurrentApp(targetLang)
+            showHUDIfEnabled(from: activeLang, to: targetLang, subtitle: "Convert")
             lastConvertibleWord = ConvertibleWordState(
                 entries: bufferedEntries,
                 currentLanguage: targetLang,
@@ -494,6 +515,7 @@ final class AppController: ObservableObject {
             learned = adaptiveLearner.recordManualConversion(from: previousText, to: target)
         }
         recordLanguageForCurrentApp(target)
+        showHUDIfEnabled(from: previousLang, to: target, subtitle: "Convert")
 
         item.currentLanguage = target
         item.currentText = convertedText
@@ -537,6 +559,7 @@ final class AppController: ObservableObject {
 
         let promotedToPermanent = adaptiveLearner.recordUndo(for: record.originalText)
         recordLanguageForCurrentApp(record.originalLanguage)
+        showHUDIfEnabled(from: record.targetLanguage, to: record.originalLanguage, subtitle: "Undo")
         typingContext.clear()
 
         lastAutoCorrection = nil
@@ -633,6 +656,28 @@ final class AppController: ObservableObject {
             }
             .store(in: &cancellables)
 
+        settings.$customCycleShortcut
+            .sink { [weak self] custom in
+                self?.keyMonitor.customCycleShortcut = custom
+            }
+            .store(in: &cancellables)
+
+        settings.$customConvertShortcut
+            .sink { [weak self] custom in
+                self?.keyMonitor.customConvertShortcut = custom
+            }
+            .store(in: &cancellables)
+
+        settings.$customUndoShortcut
+            .sink { [weak self] custom in
+                self?.keyMonitor.customUndoShortcut = custom
+            }
+            .store(in: &cancellables)
+
+        shortcutRecorder.onRecordingStateChanged = { [weak self] recording in
+            self?.keyMonitor.isRecordingShortcut = recording
+        }
+
         settings.$doubleTapIntervalMs
             .sink { [weak self] interval in
                 self?.keyMonitor.doubleTapIntervalMs = interval
@@ -707,6 +752,9 @@ final class AppController: ObservableObject {
         keyMonitor.cycleHotkey = settings.cycleHotkey
         keyMonitor.convertLastWordHotkey = settings.convertLastWordHotkey
         keyMonitor.undoAutoSwitchHotkey = settings.undoAutoSwitchHotkey
+        keyMonitor.customCycleShortcut = settings.customCycleShortcut
+        keyMonitor.customConvertShortcut = settings.customConvertShortcut
+        keyMonitor.customUndoShortcut = settings.customUndoShortcut
         keyMonitor.doubleTapIntervalMs = settings.doubleTapIntervalMs
         keyMonitor.isPaused = settings.isPaused
 
@@ -805,8 +853,11 @@ final class AppController: ObservableObject {
                     || (self.settings.autoEnglishInLaunchersAndSearch
                         && bundleID.map({ FocusContextInspector.launcherBundleIDs.contains($0) }) == true) {
                     if self.inputSources.currentLanguage != .english {
+                        let previous = self.inputSources.currentLanguage
                         let preferredID = self.settings.preferredSourceID(for: .english)
-                        _ = self.inputSources.selectLanguage(.english, preferredSourceID: preferredID)
+                        if self.inputSources.selectLanguage(.english, preferredSourceID: preferredID) {
+                            self.showHUDIfEnabled(from: previous, to: .english, subtitle: "Force EN")
+                        }
                     }
                     return
                 }
@@ -888,8 +939,10 @@ final class AppController: ObservableObject {
         // Transitioning into Spotlight, Raycast, Alfred, or a Search/URL bar -> auto-switch to EN.
         if context.prefersEnglish && !previous.prefersEnglish {
             if inputSources.currentLanguage != .english {
+                let prevLang = inputSources.currentLanguage
                 let preferredID = settings.preferredSourceID(for: .english)
                 if inputSources.selectLanguage(.english, preferredSourceID: preferredID) {
+                    showHUDIfEnabled(from: prevLang, to: .english, subtitle: context.label)
                     logger.info("Auto-switched to EN for \(context.label ?? "launcher/search", privacy: .public)")
                 }
             }
@@ -1023,6 +1076,7 @@ final class AppController: ObservableObject {
             autoSwitchCount += 1
             statusError = nil
             recordLanguageForCurrentApp(targetLanguage)
+            showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: "Auto")
             lastAutoSwitchSummary = "\(fromBadge) → \(targetLanguage.badge): \(originalText) → \(convertedText)"
 
             typingContext.clear()
@@ -1069,6 +1123,7 @@ final class AppController: ObservableObject {
                 statusError = nil
                 autoSwitchCount += 1
                 recordLanguageForCurrentApp(targetLanguage)
+                showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: "Auto")
                 let convertedPreview = decision.winningCandidate?.cleanedWord ?? ""
                 lastAutoSwitchSummary = "\(fromBadge) → \(targetLanguage.badge): \(committedWord.text) → \(convertedPreview)"
                 typingContext.clear()

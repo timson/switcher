@@ -7,6 +7,9 @@ public final class AppSettings: ObservableObject {
         static let cycleHotkey = "switcher.cycleHotkey"
         static let convertLastWordHotkey = "switcher.convertLastWordHotkey"
         static let undoAutoSwitchHotkey = "switcher.undoAutoSwitchHotkey"
+        static let customCycleShortcut = "switcher.customCycleShortcut"
+        static let customConvertShortcut = "switcher.customConvertShortcut"
+        static let customUndoShortcut = "switcher.customUndoShortcut"
         static let doubleTapIntervalMs = "switcher.doubleTapIntervalMs"
         static let isPaused = "switcher.isPaused"
         static let isAutoSwitchEnabled = "switcher.isAutoSwitchEnabled"
@@ -21,6 +24,8 @@ public final class AppSettings: ObservableObject {
         static let syncDotfilesConfig = "switcher.syncDotfilesConfig"
         static let rememberLayoutPerApp = "switcher.rememberLayoutPerApp"
         static let playSoundOnAutoCorrect = "switcher.playSoundOnAutoCorrect"
+        static let showMicroHUD = "switcher.showMicroHUD"
+        static let microHUDPosition = "switcher.microHUDPosition"
         static let enabledLanguages = "switcher.enabledLanguages"
         static let autoSwitchLanguages = "switcher.autoSwitchLanguages"
         static let preferredSourceIDs = "switcher.preferredSourceIDs"
@@ -41,6 +46,33 @@ public final class AppSettings: ObservableObject {
     /// Global hotkey to undo the last automatic correction (Phase 3).
     @Published public var undoAutoSwitchHotkey: UndoAutoSwitchHotkeyPreset {
         didSet { defaults.set(undoAutoSwitchHotkey.rawValue, forKey: Keys.undoAutoSwitchHotkey) }
+    }
+
+    /// Optional custom recorded shortcut overriding `cycleHotkey`.
+    @Published public var customCycleShortcut: CustomShortcut? {
+        didSet { Self.storeCodable(customCycleShortcut, forKey: Keys.customCycleShortcut, in: defaults) }
+    }
+
+    /// Optional custom recorded shortcut overriding `convertLastWordHotkey`.
+    @Published public var customConvertShortcut: CustomShortcut? {
+        didSet { Self.storeCodable(customConvertShortcut, forKey: Keys.customConvertShortcut, in: defaults) }
+    }
+
+    /// Optional custom recorded shortcut overriding `undoAutoSwitchHotkey`.
+    @Published public var customUndoShortcut: CustomShortcut? {
+        didSet { Self.storeCodable(customUndoShortcut, forKey: Keys.customUndoShortcut, in: defaults) }
+    }
+
+    public var effectiveCycleHotkeyLabel: String {
+        customCycleShortcut?.displayLabel ?? cycleHotkey.shortLabel
+    }
+
+    public var effectiveConvertHotkeyLabel: String {
+        customConvertShortcut?.displayLabel ?? convertLastWordHotkey.shortLabel
+    }
+
+    public var effectiveUndoHotkeyLabel: String {
+        customUndoShortcut?.displayLabel ?? undoAutoSwitchHotkey.shortLabel
     }
 
     /// Maximum interval in milliseconds between two Shift releases for double-tap Shift.
@@ -120,6 +152,16 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(playSoundOnAutoCorrect, forKey: Keys.playSoundOnAutoCorrect) }
     }
 
+    /// Shows a brief, non-focus-stealing floating Micro-HUD pill (`EN → RU`) on layout switch.
+    @Published public var showMicroHUD: Bool {
+        didSet { defaults.set(showMicroHUD, forKey: Keys.showMicroHUD) }
+    }
+
+    /// Position for the floating Micro-HUD pill.
+    @Published public var microHUDPosition: MicroHUDPosition {
+        didSet { defaults.set(microHUDPosition.rawValue, forKey: Keys.microHUDPosition) }
+    }
+
     /// Ordered list of languages included in manual hotkey cycling (`⌥ Space` / `⌘ ⇧ Z`).
     @Published public var cycleLanguages: [SupportedLanguage] {
         didSet {
@@ -177,6 +219,10 @@ public final class AppSettings: ObservableObject {
         } else {
             self.undoAutoSwitchHotkey = .controlOptionZ
         }
+
+        self.customCycleShortcut = Self.loadCodable(CustomShortcut.self, forKey: Keys.customCycleShortcut, from: defaults)
+        self.customConvertShortcut = Self.loadCodable(CustomShortcut.self, forKey: Keys.customConvertShortcut, from: defaults)
+        self.customUndoShortcut = Self.loadCodable(CustomShortcut.self, forKey: Keys.customUndoShortcut, from: defaults)
 
         let storedInterval = defaults.double(forKey: Keys.doubleTapIntervalMs)
         self.doubleTapIntervalMs = storedInterval > 0 ? storedInterval : 350
@@ -240,6 +286,19 @@ public final class AppSettings: ObservableObject {
 
         self.rememberLayoutPerApp = defaults.bool(forKey: Keys.rememberLayoutPerApp)
         self.playSoundOnAutoCorrect = defaults.bool(forKey: Keys.playSoundOnAutoCorrect)
+
+        if defaults.object(forKey: Keys.showMicroHUD) != nil {
+            self.showMicroHUD = defaults.bool(forKey: Keys.showMicroHUD)
+        } else {
+            self.showMicroHUD = true
+        }
+
+        if let rawPos = defaults.string(forKey: Keys.microHUDPosition),
+           let parsedPos = MicroHUDPosition(rawValue: rawPos) {
+            self.microHUDPosition = parsedPos
+        } else {
+            self.microHUDPosition = .topCenter
+        }
 
         if let storedLangs = defaults.stringArray(forKey: Keys.enabledLanguages) {
             let parsed = storedLangs.compactMap(SupportedLanguage.init(rawValue:))
@@ -319,5 +378,18 @@ public final class AppSettings: ObservableObject {
         } else {
             autoSwitchLanguages.removeAll { $0 == language }
         }
+    }
+
+    private static func storeCodable<T: Encodable>(_ value: T?, forKey key: String, in defaults: UserDefaults) {
+        if let value, let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    private static func loadCodable<T: Decodable>(_ type: T.Type, forKey key: String, from defaults: UserDefaults) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 }

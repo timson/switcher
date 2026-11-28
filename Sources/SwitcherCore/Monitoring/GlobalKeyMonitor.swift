@@ -14,6 +14,14 @@ public final class GlobalKeyMonitor {
     public var convertLastWordHotkey: ConvertLastWordHotkeyPreset = .commandShiftZ
     public var undoAutoSwitchHotkey: UndoAutoSwitchHotkeyPreset = .controlOptionZ
 
+    /// Optional custom recorded shortcuts taking precedence over preset dropdowns.
+    public var customCycleShortcut: CustomShortcut?
+    public var customConvertShortcut: CustomShortcut?
+    public var customUndoShortcut: CustomShortcut?
+
+    /// Temporarily suspends global hotkey firing while the user is recording a new shortcut in Preferences.
+    public var isRecordingShortcut: Bool = false
+
     public var doubleTapIntervalMs: Double = 350 {
         didSet { doubleTapDetector.maxIntervalSeconds = doubleTapIntervalMs / 1000.0 }
     }
@@ -294,7 +302,7 @@ public final class GlobalKeyMonitor {
     }
 
     private func handleFlagsChanged(shiftPressed: Bool, otherModifiers: Bool) {
-        guard cycleHotkey == .doubleTapShift else { return }
+        guard !isRecordingShortcut, customCycleShortcut == nil, cycleHotkey == .doubleTapShift else { return }
 
         let timestamp = ProcessInfo.processInfo.systemUptime
         if doubleTapDetector.handleFlagsChanged(
@@ -316,8 +324,15 @@ public final class GlobalKeyMonitor {
     ) -> Bool {
         doubleTapDetector.handleNonModifierKeyDown()
 
-        // 1. Check manual layout-cycle combo hotkey (swallows the event).
-        if cycleHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers) {
+        // While recording a custom shortcut in Preferences, pass keys straight through to the recorder.
+        if isRecordingShortcut {
+            return false
+        }
+
+        // 1. Check manual layout-cycle hotkey (custom override takes precedence over preset).
+        let matchesCycle = customCycleShortcut?.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+            ?? cycleHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+        if matchesCycle {
             if !isAutoRepeat {
                 resetBuffer(reason: .layoutSwitch)
                 onCursorContextInvalidated?(.layoutSwitch)
@@ -326,16 +341,20 @@ public final class GlobalKeyMonitor {
             return true
         }
 
-        // 2. Check manual "Convert Last Word" hotkey (Phase 3).
-        if convertLastWordHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers) {
+        // 2. Check manual "Convert Last Word" hotkey (custom override takes precedence).
+        let matchesConvert = customConvertShortcut?.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+            ?? convertLastWordHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+        if matchesConvert {
             if !isAutoRepeat {
                 return onConvertLastWordHotkey?() ?? false
             }
             return true
         }
 
-        // 3. Check dedicated "Undo Last Auto-Switch" hotkey (Phase 3).
-        if undoAutoSwitchHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers) {
+        // 3. Check dedicated "Undo Last Auto-Switch" hotkey (custom override takes precedence).
+        let matchesUndo = customUndoShortcut?.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+            ?? undoAutoSwitchHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
+        if matchesUndo {
             if !isAutoRepeat {
                 return onUndoAutoSwitchHotkey?() ?? false
             }

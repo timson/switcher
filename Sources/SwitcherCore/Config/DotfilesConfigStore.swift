@@ -8,6 +8,9 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
         public var cycleHotkey: CycleHotkeyPreset
         public var convertLastWordHotkey: ConvertLastWordHotkeyPreset
         public var undoAutoSwitchHotkey: UndoAutoSwitchHotkeyPreset
+        public var customCycleShortcut: CustomShortcut?
+        public var customConvertShortcut: CustomShortcut?
+        public var customUndoShortcut: CustomShortcut?
         public var doubleTapIntervalMs: Double
         public var isAutoSwitchEnabled: Bool
         public var isRetroactiveAutoCorrectEnabled: Bool
@@ -20,6 +23,8 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
         public var autoEnglishInLaunchersAndSearch: Bool
         public var rememberLayoutPerApp: Bool
         public var playSoundOnAutoCorrect: Bool
+        public var showMicroHUD: Bool
+        public var microHUDPosition: MicroHUDPosition
         public var showBufferDiagnostics: Bool
         public var cycleLanguages: [SupportedLanguage]
         public var autoSwitchLanguages: [SupportedLanguage]
@@ -29,6 +34,9 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             cycleHotkey: CycleHotkeyPreset,
             convertLastWordHotkey: ConvertLastWordHotkeyPreset,
             undoAutoSwitchHotkey: UndoAutoSwitchHotkeyPreset,
+            customCycleShortcut: CustomShortcut? = nil,
+            customConvertShortcut: CustomShortcut? = nil,
+            customUndoShortcut: CustomShortcut? = nil,
             doubleTapIntervalMs: Double,
             isAutoSwitchEnabled: Bool,
             isRetroactiveAutoCorrectEnabled: Bool,
@@ -41,6 +49,8 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             autoEnglishInLaunchersAndSearch: Bool,
             rememberLayoutPerApp: Bool,
             playSoundOnAutoCorrect: Bool,
+            showMicroHUD: Bool = true,
+            microHUDPosition: MicroHUDPosition = .topCenter,
             showBufferDiagnostics: Bool,
             cycleLanguages: [SupportedLanguage],
             autoSwitchLanguages: [SupportedLanguage],
@@ -49,6 +59,9 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             self.cycleHotkey = cycleHotkey
             self.convertLastWordHotkey = convertLastWordHotkey
             self.undoAutoSwitchHotkey = undoAutoSwitchHotkey
+            self.customCycleShortcut = customCycleShortcut
+            self.customConvertShortcut = customConvertShortcut
+            self.customUndoShortcut = customUndoShortcut
             self.doubleTapIntervalMs = doubleTapIntervalMs
             self.isAutoSwitchEnabled = isAutoSwitchEnabled
             self.isRetroactiveAutoCorrectEnabled = isRetroactiveAutoCorrectEnabled
@@ -61,10 +74,51 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
             self.autoEnglishInLaunchersAndSearch = autoEnglishInLaunchersAndSearch
             self.rememberLayoutPerApp = rememberLayoutPerApp
             self.playSoundOnAutoCorrect = playSoundOnAutoCorrect
+            self.showMicroHUD = showMicroHUD
+            self.microHUDPosition = microHUDPosition
             self.showBufferDiagnostics = showBufferDiagnostics
             self.cycleLanguages = cycleLanguages
             self.autoSwitchLanguages = autoSwitchLanguages
             self.preferredSourceIDs = preferredSourceIDs
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case cycleHotkey, convertLastWordHotkey, undoAutoSwitchHotkey
+            case customCycleShortcut, customConvertShortcut, customUndoShortcut
+            case doubleTapIntervalMs, isAutoSwitchEnabled, isRetroactiveAutoCorrectEnabled
+            case isQuickBackspaceUndoEnabled, textInjectionMethod, detectionSensitivity
+            case minimumWordLength, useOnDeviceAI, enableTypoShield
+            case autoEnglishInLaunchersAndSearch, rememberLayoutPerApp, playSoundOnAutoCorrect
+            case showMicroHUD, microHUDPosition, showBufferDiagnostics
+            case cycleLanguages, autoSwitchLanguages, preferredSourceIDs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            cycleHotkey = try c.decode(CycleHotkeyPreset.self, forKey: .cycleHotkey)
+            convertLastWordHotkey = try c.decode(ConvertLastWordHotkeyPreset.self, forKey: .convertLastWordHotkey)
+            undoAutoSwitchHotkey = try c.decode(UndoAutoSwitchHotkeyPreset.self, forKey: .undoAutoSwitchHotkey)
+            customCycleShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customCycleShortcut)
+            customConvertShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customConvertShortcut)
+            customUndoShortcut = try c.decodeIfPresent(CustomShortcut.self, forKey: .customUndoShortcut)
+            doubleTapIntervalMs = try c.decode(Double.self, forKey: .doubleTapIntervalMs)
+            isAutoSwitchEnabled = try c.decode(Bool.self, forKey: .isAutoSwitchEnabled)
+            isRetroactiveAutoCorrectEnabled = try c.decode(Bool.self, forKey: .isRetroactiveAutoCorrectEnabled)
+            isQuickBackspaceUndoEnabled = try c.decode(Bool.self, forKey: .isQuickBackspaceUndoEnabled)
+            textInjectionMethod = try c.decode(TextInjectionMethod.self, forKey: .textInjectionMethod)
+            detectionSensitivity = try c.decode(DetectionSensitivity.self, forKey: .detectionSensitivity)
+            minimumWordLength = try c.decode(Int.self, forKey: .minimumWordLength)
+            useOnDeviceAI = try c.decode(Bool.self, forKey: .useOnDeviceAI)
+            enableTypoShield = try c.decode(Bool.self, forKey: .enableTypoShield)
+            autoEnglishInLaunchersAndSearch = try c.decodeIfPresent(Bool.self, forKey: .autoEnglishInLaunchersAndSearch) ?? true
+            rememberLayoutPerApp = try c.decode(Bool.self, forKey: .rememberLayoutPerApp)
+            playSoundOnAutoCorrect = try c.decode(Bool.self, forKey: .playSoundOnAutoCorrect)
+            showMicroHUD = try c.decodeIfPresent(Bool.self, forKey: .showMicroHUD) ?? true
+            microHUDPosition = try c.decodeIfPresent(MicroHUDPosition.self, forKey: .microHUDPosition) ?? .topCenter
+            showBufferDiagnostics = try c.decode(Bool.self, forKey: .showBufferDiagnostics)
+            cycleLanguages = try c.decode([SupportedLanguage].self, forKey: .cycleLanguages)
+            autoSwitchLanguages = try c.decode([SupportedLanguage].self, forKey: .autoSwitchLanguages)
+            preferredSourceIDs = try c.decode([String: String].self, forKey: .preferredSourceIDs)
         }
     }
 
@@ -159,6 +213,9 @@ public struct DotfilesConfigStore: Sendable {
             cycleHotkey: settings.cycleHotkey,
             convertLastWordHotkey: settings.convertLastWordHotkey,
             undoAutoSwitchHotkey: settings.undoAutoSwitchHotkey,
+            customCycleShortcut: settings.customCycleShortcut,
+            customConvertShortcut: settings.customConvertShortcut,
+            customUndoShortcut: settings.customUndoShortcut,
             doubleTapIntervalMs: settings.doubleTapIntervalMs,
             isAutoSwitchEnabled: settings.isAutoSwitchEnabled,
             isRetroactiveAutoCorrectEnabled: settings.isRetroactiveAutoCorrectEnabled,
@@ -171,6 +228,8 @@ public struct DotfilesConfigStore: Sendable {
             autoEnglishInLaunchersAndSearch: settings.autoEnglishInLaunchersAndSearch,
             rememberLayoutPerApp: settings.rememberLayoutPerApp,
             playSoundOnAutoCorrect: settings.playSoundOnAutoCorrect,
+            showMicroHUD: settings.showMicroHUD,
+            microHUDPosition: settings.microHUDPosition,
             showBufferDiagnostics: settings.showBufferDiagnostics,
             cycleLanguages: settings.cycleLanguages,
             autoSwitchLanguages: settings.autoSwitchLanguages,
@@ -200,6 +259,9 @@ public struct DotfilesConfigStore: Sendable {
         settings.cycleHotkey = s.cycleHotkey
         settings.convertLastWordHotkey = s.convertLastWordHotkey
         settings.undoAutoSwitchHotkey = s.undoAutoSwitchHotkey
+        settings.customCycleShortcut = s.customCycleShortcut
+        settings.customConvertShortcut = s.customConvertShortcut
+        settings.customUndoShortcut = s.customUndoShortcut
         settings.doubleTapIntervalMs = s.doubleTapIntervalMs
         settings.isAutoSwitchEnabled = s.isAutoSwitchEnabled
         settings.isRetroactiveAutoCorrectEnabled = s.isRetroactiveAutoCorrectEnabled
@@ -212,6 +274,8 @@ public struct DotfilesConfigStore: Sendable {
         settings.autoEnglishInLaunchersAndSearch = s.autoEnglishInLaunchersAndSearch
         settings.rememberLayoutPerApp = s.rememberLayoutPerApp
         settings.playSoundOnAutoCorrect = s.playSoundOnAutoCorrect
+        settings.showMicroHUD = s.showMicroHUD
+        settings.microHUDPosition = s.microHUDPosition
         settings.showBufferDiagnostics = s.showBufferDiagnostics
         if !s.cycleLanguages.isEmpty {
             settings.cycleLanguages = s.cycleLanguages

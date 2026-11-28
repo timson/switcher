@@ -150,7 +150,7 @@ struct MenuBarContentView: View {
                     Image(systemName: "arrow.triangle.2.circlepath")
                     Text("Cycle Layout")
                     Spacer()
-                    Text(controller.settings.cycleHotkey.shortLabel)
+                    Text(controller.settings.effectiveCycleHotkeyLabel)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -253,7 +253,7 @@ struct MenuBarContentView: View {
                             Text("Undo")
                                 .font(.system(size: 11, weight: .medium))
                             Spacer()
-                            Text(controller.settings.undoAutoSwitchHotkey.shortLabel)
+                            Text(controller.settings.effectiveUndoHotkeyLabel)
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
@@ -294,7 +294,7 @@ struct MenuBarContentView: View {
         }
         let autoBadges = controller.settings.autoSwitchLanguages.map(\.badge).joined(separator: " ↔ ")
         if controller.settings.isRetroactiveAutoCorrectEnabled {
-            return "Auto-correct (\(autoBadges)) · \(controller.settings.convertLastWordHotkey.shortLabel)"
+            return "Auto-correct (\(autoBadges)) · \(controller.settings.effectiveConvertHotkeyLabel)"
         }
         return "Auto-switch (\(autoBadges))"
     }

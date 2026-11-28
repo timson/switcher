@@ -7,7 +7,8 @@ A lightweight, native macOS 14+ menu bar utility written in Swift (`SwiftUI` + `
 ## Features
 
 - **Zero-Lag Menu Bar Agent:** Runs quietly in the menu bar (`LSUIElement = true`, no Dock icon) showing your active layout badge (`EN`, `RU`, `HE`), quick one-click switching, Pause/Resume toggle, and a live detection inspector.
-- **Instant Manual Layout Cycling:** Intercepts `⌥ Space` (or `Double-Tap Shift`, `⌃ Space`, `⌘ ⇧ Space`) via `CGEventTap` — no macOS input-switcher HUD lag and no stray spaces.
+- **Instant Manual Layout Cycling & Custom Shortcut Recorder:** Intercepts `⌥ Space` (or `Double-Tap Shift`, `⌃ Space`, `⌘ ⇧ Space`, or **any custom recorded shortcut** via the built-in shortcut recorder) via `CGEventTap` — no macOS input-switcher HUD lag and no stray spaces.
+- **Optional Floating Micro-HUD:** Sleek, non-focus-stealing frosted pill (`EN → RU`) shown briefly (~420 ms) at top-center or near the mouse cursor whenever your layout switches.
 - **Hybrid Offline On-Device Detection (< 1 ms):**
   - Projects physical ANSI keycodes simultaneously across all enabled layouts via Carbon `UCKeyTranslate` (automatically supports **Standard Russian JCUKEN**, **Russian Phonetic**, **Russian PC**, **Standard Hebrew**, **Hebrew QWERTY**, **US / ABC**).
   - Combines curated lexicons, full macOS ~100K+ system dictionaries (`NSSpellChecker`), Apple neural word embeddings (`NLEmbedding`), sliding-context `NLLanguageRecognizer`, and character n-gram scoring.
