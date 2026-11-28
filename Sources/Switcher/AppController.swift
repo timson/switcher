@@ -5,6 +5,37 @@ import OSLog
 import ServiceManagement
 import SwitcherCore
 
+/// Tabs in the native macOS Preferences window.
+enum PreferencesTab: String, CaseIterable, Identifiable {
+    case general
+    case languages
+    case shortcuts
+    case apps
+    case dictionaryAndCLI
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .languages: return "Languages"
+        case .shortcuts: return "Shortcuts"
+        case .apps: return "Apps"
+        case .dictionaryAndCLI: return "Dictionary & CLI"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general: return "gearshape"
+        case .languages: return "globe"
+        case .shortcuts: return "command"
+        case .apps: return "square.grid.2x2"
+        case .dictionaryAndCLI: return "text.book.closed"
+        }
+    }
+}
+
 /// Central coordinator bridging `PermissionsManager`, `InputSourceManager`, `GlobalKeyMonitor`,
 /// `AppExclusionManager` (per-app policies & allowed languages), `RetroactiveCorrector`,
 /// `AdaptiveLearningStore`, `TypingContextTracker`, `LanguageDetector`, and `AppSettings`.
@@ -39,6 +70,7 @@ final class AppController: ObservableObject {
     @Published private(set) var statusError: String?
 
     // View-bound inputs (kept here instead of @State for CommandLineTools SwiftUI compatibility).
+    @Published var selectedPreferencesTab: PreferencesTab = .general
     @Published var customExclusionBundleID: String = ""
     @Published var customExclusionAppName: String = ""
     @Published var customWhitelistWord: String = ""

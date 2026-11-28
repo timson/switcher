@@ -40,9 +40,9 @@ struct SwitcherApp: App {
 
         Window("Switcher Preferences", id: "preferences") {
             PreferencesView(controller: controller)
-                .frame(minWidth: 500, idealWidth: 520, maxWidth: 600, minHeight: 540, idealHeight: 620)
+                .frame(minWidth: 660, idealWidth: 720, maxWidth: 860, minHeight: 500, idealHeight: 560)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
     }
 
     @ViewBuilder
