@@ -25,11 +25,13 @@ jobs:
 
       - name: Determine release version & tag
         id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            TAG="${{ inputs.tag }}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
           else
             TAG="v$(cat VERSION)"
           fi
@@ -41,11 +43,15 @@ jobs:
         run: swift test
 
       - name: Import Developer ID certificate (optional)
-        if: ${{ secrets.DEVELOPER_ID_CERT_P12 != '' }}
         env:
           CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
         run: |
+          if [[ -z "${CERT_P12}" ]]; then
+            echo "No Developer ID certificate configured; using ad-hoc signing."
+            exit 0
+          fi
+
           KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_PATH="${RUNNER_TEMP}/cert.p12"
