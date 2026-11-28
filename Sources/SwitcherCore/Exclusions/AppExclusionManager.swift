@@ -301,6 +301,13 @@ public final class AppExclusionManager: ObservableObject {
         persist()
     }
 
+    /// Replaces all per-app policy rules (used when importing from `~/.config/switcher/config.json`).
+    public func replaceAllRules(_ newRules: [ExcludedAppRule]) {
+        guard !newRules.isEmpty else { return }
+        rules = newRules
+        persist()
+    }
+
     public func runningUserApps() -> [(bundleID: String, name: String)] {
         NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }

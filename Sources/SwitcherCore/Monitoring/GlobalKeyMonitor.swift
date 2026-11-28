@@ -50,6 +50,10 @@ public final class GlobalKeyMonitor {
     /// quick-undo / last-word cursor alignment.
     public var onCursorContextInvalidated: ((WordBoundaryReason) -> Void)?
 
+    /// Fired when a focus-changing action occurs (mouse click, Cmd+Space/L/K/F/T shortcut, or first key of a new word)
+    /// so `AppController` can inspect Spotlight/Raycast/Alfred/`AXSearchField` context with zero polling.
+    public var onFocusContextCheckNeeded: ((Bool) -> Void)?
+
     /// Fired whenever the in-memory word buffer changes (current word text, keycodes).
     public var onBufferUpdated: ((String, [UInt16]) -> Void)?
 
@@ -250,6 +254,7 @@ public final class GlobalKeyMonitor {
             doubleTapDetector.reset()
             resetBuffer(reason: .mouseClick)
             onCursorContextInvalidated?(.mouseClick)
+            onFocusContextCheckNeeded?(true)
             return false
 
         case .secureInput:
@@ -357,6 +362,12 @@ public final class GlobalKeyMonitor {
             isInsideInlineCode = false
         }
 
+        // Detect shortcuts that commonly open launchers or URL/search bars (Cmd+Space, Cmd+L, Cmd+K, Cmd+F, Cmd+T).
+        if modifiers.contains(.command) && Self.focusTriggerShortcutKeyCodes.contains(keyCode) && !isAutoRepeat {
+            onFocusContextCheckNeeded?(true)
+        }
+
+        let wasBufferEmpty = wordBuffer.isEmpty
         let activeLang = activeLanguageProvider?()
         let result = wordBuffer.processKeyDown(
             keyCode: keyCode,
@@ -364,6 +375,10 @@ public final class GlobalKeyMonitor {
             character: character,
             activeLanguage: activeLang
         )
+
+        if wasBufferEmpty, case .appended = result {
+            onFocusContextCheckNeeded?(false)
+        }
 
         switch result {
         case .appended:
@@ -397,6 +412,9 @@ public final class GlobalKeyMonitor {
             return false
         }
     }
+
+    /// Keycodes for Cmd+Space (49), Cmd+L (37), Cmd+K (40), Cmd+F (3), Cmd+T (17) which open launchers or URL/search fields.
+    private static let focusTriggerShortcutKeyCodes: Set<UInt16> = [49, 37, 40, 3, 17]
 
     nonisolated private static func convertModifiers(_ flags: CGEventFlags) -> KeyModifierFlags {
         var result: KeyModifierFlags = []

@@ -17,6 +17,8 @@ public final class AppSettings: ObservableObject {
         static let minimumWordLength = "switcher.minimumWordLength"
         static let useOnDeviceAI = "switcher.useOnDeviceAI"
         static let enableTypoShield = "switcher.enableTypoShield"
+        static let autoEnglishInLaunchersAndSearch = "switcher.autoEnglishInLaunchersAndSearch"
+        static let syncDotfilesConfig = "switcher.syncDotfilesConfig"
         static let rememberLayoutPerApp = "switcher.rememberLayoutPerApp"
         static let playSoundOnAutoCorrect = "switcher.playSoundOnAutoCorrect"
         static let enabledLanguages = "switcher.enabledLanguages"
@@ -95,6 +97,17 @@ public final class AppSettings: ObservableObject {
     /// Protects against false-alarm switching on 1-letter typos in the active language.
     @Published public var enableTypoShield: Bool {
         didSet { defaults.set(enableTypoShield, forKey: Keys.enableTypoShield) }
+    }
+
+    /// Automatically switches to English and suspends auto-switching inside Spotlight, Raycast, Alfred,
+    /// and Search / Browser URL bars (`AXSearchField`).
+    @Published public var autoEnglishInLaunchersAndSearch: Bool {
+        didSet { defaults.set(autoEnglishInLaunchersAndSearch, forKey: Keys.autoEnglishInLaunchersAndSearch) }
+    }
+
+    /// Automatically syncs settings, app policies, and learned dictionary to `~/.config/switcher/config.json`.
+    @Published public var syncDotfilesConfig: Bool {
+        didSet { defaults.set(syncDotfilesConfig, forKey: Keys.syncDotfilesConfig) }
     }
 
     /// Automatically remembers and restores the last keyboard layout used in each macOS application.
@@ -216,6 +229,14 @@ public final class AppSettings: ObservableObject {
         } else {
             self.enableTypoShield = true
         }
+
+        if defaults.object(forKey: Keys.autoEnglishInLaunchersAndSearch) != nil {
+            self.autoEnglishInLaunchersAndSearch = defaults.bool(forKey: Keys.autoEnglishInLaunchersAndSearch)
+        } else {
+            self.autoEnglishInLaunchersAndSearch = true
+        }
+
+        self.syncDotfilesConfig = defaults.bool(forKey: Keys.syncDotfilesConfig)
 
         self.rememberLayoutPerApp = defaults.bool(forKey: Keys.rememberLayoutPerApp)
         self.playSoundOnAutoCorrect = defaults.bool(forKey: Keys.playSoundOnAutoCorrect)

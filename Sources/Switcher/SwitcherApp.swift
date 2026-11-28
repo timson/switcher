@@ -2,6 +2,21 @@ import SwiftUI
 import AppKit
 import SwitcherCore
 
+/// Entry point supporting both normal menu-bar GUI launch and lightweight CLI mode
+/// (`switcher status`, `switcher set en`, `switcher pause`, `switcher doctor`, `switcher config ...`).
+@main
+enum SwitcherEntryPoint {
+    @MainActor
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if SwitcherCLICommand.isCLIInvocation(arguments: args) {
+            let code = SwitcherCLI.run(arguments: args)
+            Darwin.exit(code)
+        }
+        SwitcherApp.main()
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -11,7 +26,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
 struct SwitcherApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var controller = AppController()

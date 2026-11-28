@@ -34,6 +34,8 @@ final class AppController: ObservableObject {
     @Published private(set) var frontmostBundleID: String?
     @Published private(set) var frontmostSwitchMode: AppSwitchMode = .autoSwitch
     @Published private(set) var isFrontmostAppExcluded: Bool = false
+    @Published private(set) var focusedContext: FocusedContextKind = .normal
+    @Published private(set) var dotfilesStatusMessage: String?
     @Published private(set) var statusError: String?
 
     // View-bound inputs (kept here instead of @State for CommandLineTools SwiftUI compatibility).
@@ -50,13 +52,19 @@ final class AppController: ObservableObject {
     }
 
     private let languageDetector: LanguageDetector
+    private let focusInspector = FocusContextInspector()
+    let dotfilesStore = DotfilesConfigStore()
     private var cachedMapper: KeycodeLayoutMapper
     private var typingContext = TypingContextTracker()
     private var lastConvertibleWord: ConvertibleWordState?
     private var perAppLastLanguage: [String: SupportedLanguage] = [:]
+    private var dotfilesSyncTask: Task<Void, Never>?
+    private var focusCheckTask: Task<Void, Never>?
+    private var isApplyingDotfilesImport = false
     private let logger = Logger(subsystem: "com.switcher.app", category: "Switcher")
     private var cancellables: Set<AnyCancellable> = []
     nonisolated(unsafe) private var workspaceObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var ipcObservers: [NSObjectProtocol] = []
 
     init(
         settings: AppSettings = AppSettings(),
@@ -86,6 +94,10 @@ final class AppController: ObservableObject {
         configureBindings()
         configureMonitorCallbacks()
         observeActiveApplicationChanges()
+        observeCLINotifications()
+        if settings.syncDotfilesConfig && dotfilesStore.exists {
+            _ = importDotfilesConfig()
+        }
         bootstrapMonitoring()
 
         Task.detached(priority: .utility) {
@@ -96,6 +108,10 @@ final class AppController: ObservableObject {
     deinit {
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+        }
+        let dnc = DistributedNotificationCenter.default()
+        for observer in ipcObservers {
+            dnc.removeObserver(observer)
         }
     }
 
@@ -289,6 +305,63 @@ final class AppController: ObservableObject {
         isMonitoringActive = false
         if permissions.refreshStatus() {
             startMonitoringIfPossible()
+        }
+    }
+
+    // MARK: - Dotfiles Config Sync (~/.config/switcher/config.json)
+
+    @discardableResult
+    func exportDotfilesConfig() -> Bool {
+        let snapshot = DotfilesConfigStore.capture(
+            settings: settings,
+            exclusions: exclusions,
+            adaptiveLearner: adaptiveLearner
+        )
+        do {
+            try dotfilesStore.write(snapshot)
+            dotfilesStatusMessage = "Exported to \(dotfilesStore.configURL.path)"
+            statusError = nil
+            return true
+        } catch {
+            statusError = "Failed to export dotfiles config: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    func importDotfilesConfig() -> Bool {
+        guard dotfilesStore.exists else {
+            dotfilesStatusMessage = "No config file found at \(dotfilesStore.configURL.path)"
+            return false
+        }
+        isApplyingDotfilesImport = true
+        defer { isApplyingDotfilesImport = false }
+        do {
+            let loaded = try dotfilesStore.read()
+            DotfilesConfigStore.apply(
+                loaded,
+                to: settings,
+                exclusions: exclusions,
+                adaptiveLearner: adaptiveLearner
+            )
+            rebuildKeycodeMapper()
+            syncFrontmostAppState()
+            dotfilesStatusMessage = "Imported from \(dotfilesStore.configURL.path)"
+            statusError = nil
+            return true
+        } catch {
+            statusError = "Failed to import dotfiles config: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func scheduleDotfilesAutoSync() {
+        guard settings.syncDotfilesConfig, !isApplyingDotfilesImport else { return }
+        dotfilesSyncTask?.cancel()
+        dotfilesSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled, self.settings.syncDotfilesConfig else { return }
+            _ = self.exportDotfilesConfig()
         }
     }
 
@@ -523,6 +596,7 @@ final class AppController: ObservableObject {
         settings.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
+                self?.scheduleDotfilesAutoSync()
             }
             .store(in: &cancellables)
 
@@ -530,12 +604,14 @@ final class AppController: ObservableObject {
             .sink { [weak self] _ in
                 self?.syncFrontmostAppState()
                 self?.objectWillChange.send()
+                self?.scheduleDotfilesAutoSync()
             }
             .store(in: &cancellables)
 
         adaptiveLearner.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
+                self?.scheduleDotfilesAutoSync()
             }
             .store(in: &cancellables)
 
@@ -668,6 +744,10 @@ final class AppController: ObservableObject {
             }
         }
 
+        keyMonitor.onFocusContextCheckNeeded = { [weak self] delayed in
+            self?.scheduleFocusedContextInspection(delayed: delayed)
+        }
+
         keyMonitor.onBufferUpdated = { [weak self] word, keyCodes in
             guard let self else { return }
             self.currentWordBuffer = word
@@ -718,8 +798,12 @@ final class AppController: ObservableObject {
                 self.lastConvertibleWord = nil
                 self.typingContext.clear()
 
-                // 1. Force English on Focus (e.g., Terminal, iTerm2, Ghostty, VS Code, Xcode).
-                if self.exclusions.frontmostSwitchMode.forcesEnglishOnFocus {
+                // 1. Force English on Focus (e.g., Terminal, iTerm2, Ghostty, VS Code, Xcode)
+                // or Launcher apps (Spotlight, Raycast, Alfred).
+                self.scheduleFocusedContextInspection(delayed: true)
+                if self.exclusions.frontmostSwitchMode.forcesEnglishOnFocus
+                    || (self.settings.autoEnglishInLaunchersAndSearch
+                        && bundleID.map({ FocusContextInspector.launcherBundleIDs.contains($0) }) == true) {
                     if self.inputSources.currentLanguage != .english {
                         let preferredID = self.settings.preferredSourceID(for: .english)
                         _ = self.inputSources.selectLanguage(.english, preferredSourceID: preferredID)
@@ -746,6 +830,67 @@ final class AppController: ObservableObject {
                    rememberedLang != self.inputSources.currentLanguage {
                     let preferredID = self.settings.preferredSourceID(for: rememberedLang)
                     _ = self.inputSources.selectLanguage(rememberedLang, preferredSourceID: preferredID)
+                }
+            }
+        }
+    }
+
+    private func observeCLINotifications() {
+        let dnc = DistributedNotificationCenter.default()
+
+        let pauseObs = dnc.addObserver(forName: SwitcherIPCNotification.pause, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPaused = true
+            }
+        }
+        let resumeObs = dnc.addObserver(forName: SwitcherIPCNotification.resume, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPaused = false
+            }
+        }
+        let toggleObs = dnc.addObserver(forName: SwitcherIPCNotification.togglePause, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.togglePaused()
+            }
+        }
+        let reloadObs = dnc.addObserver(forName: SwitcherIPCNotification.reloadConfig, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                _ = self?.importDotfilesConfig()
+            }
+        }
+
+        ipcObservers = [pauseObs, resumeObs, toggleObs, reloadObs]
+    }
+
+    private func scheduleFocusedContextInspection(delayed: Bool) {
+        guard settings.autoEnglishInLaunchersAndSearch, permissions.isAccessibilityGranted else {
+            focusedContext = .normal
+            return
+        }
+        focusCheckTask?.cancel()
+        if !delayed {
+            applyFocusedContextInspection()
+            return
+        }
+        focusCheckTask = Task { @MainActor [weak self] in
+            // Allow Spotlight / Raycast / URL bar ~70ms to finish claiming focus.
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.applyFocusedContextInspection()
+        }
+    }
+
+    private func applyFocusedContextInspection() {
+        let context = focusInspector.inspectFocusedContext()
+        let previous = focusedContext
+        focusedContext = context
+
+        // Transitioning into Spotlight, Raycast, Alfred, or a Search/URL bar -> auto-switch to EN.
+        if context.prefersEnglish && !previous.prefersEnglish {
+            if inputSources.currentLanguage != .english {
+                let preferredID = settings.preferredSourceID(for: .english)
+                if inputSources.selectLanguage(.english, preferredSourceID: preferredID) {
+                    logger.info("Auto-switched to EN for \(context.label ?? "launcher/search", privacy: .public)")
                 }
             }
         }
@@ -801,10 +946,12 @@ final class AppController: ObservableObject {
             }
         }
 
-        // Suspend auto-switching when paused, disabled, inside excluded/Force-EN app, or inside inline `code`.
+        // Suspend auto-switching when paused, disabled, inside excluded/Force-EN app,
+        // inside a launcher/URL search bar, or inside inline `code`.
         guard !settings.isPaused,
               settings.isAutoSwitchEnabled,
               !exclusions.isFrontmostAppExcluded,
+              !(settings.autoEnglishInLaunchersAndSearch && focusedContext.prefersEnglish),
               !keyMonitor.isInsideInlineCode,
               !corrector.isInjecting else {
             return false

@@ -1,7 +1,7 @@
-.PHONY: help build test app release universal dist dist-universal run clean
+.PHONY: help build test app release universal dist dist-universal install-cli run clean
 
 SHELL := /bin/zsh
-VERSION := $(shell cat VERSION 2>/dev/null || echo 0.4.0)
+VERSION := $(shell cat VERSION 2>/dev/null || echo 0.6.0)
 DEV_DIR := $(shell xcode-select -p 2>/dev/null)
 CLT_TESTING_PLUGIN := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
 
@@ -36,6 +36,12 @@ dist: ## Package release ZIP + DMG + SHA256SUMS in dist/ (host arch)
 
 dist-universal: ## Package Universal (arm64 + x86_64) release ZIP + DMG + SHA256SUMS in dist/
 	./scripts/package-release.sh --universal
+
+install-cli: ## Symlink Switcher CLI into ~/.local/bin/switcher
+	@mkdir -p "$(HOME)/.local/bin"
+	@ln -sf "$(CURDIR)/build/Switcher.app/Contents/MacOS/Switcher" "$(HOME)/.local/bin/switcher"
+	@echo "Installed CLI symlink: $(HOME)/.local/bin/switcher"
+	@echo "Ensure $(HOME)/.local/bin is in your PATH, then run: switcher doctor"
 
 run: app ## Build debug Switcher.app, restart running instance, and open it
 	pkill -x Switcher || true

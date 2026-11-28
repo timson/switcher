@@ -2,6 +2,13 @@
 
 All notable changes to **Switcher** are documented in this file.
 
+## [0.6.0] - 2026-11-28
+
+### Added
+- **Spotlight, Raycast, Alfred & URL/Search Bar Auto-English (`FocusContextInspector`):** Uses zero-polling Accessibility element inspection (`AXUIElementCreateSystemWide`, `AXSearchField`, browser address/omnibox hints, and launcher overlay PIDs) to automatically switch to `EN` and suspend auto-switching inside launchers and URL/search fields.
+- **Dotfiles Config Sync (`DotfilesConfigStore`):** Portable JSON export/import & optional live auto-sync at `~/.config/switcher/config.json` (respects `XDG_CONFIG_HOME`) covering settings, per-app policies, and personal learned dictionary.
+- **Built-In CLI Mode (`SwitcherCLI`):** Invoke `Switcher` directly as a CLI (`make install-cli` → `switcher`): `switcher status [--json]`, `switcher set <lang>`, `switcher cycle`, `switcher pause | resume | toggle`, `switcher doctor`, and `switcher config path | export | import` with live DistributedNotification IPC to the running menu bar app.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added

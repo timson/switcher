@@ -20,7 +20,10 @@ A lightweight, native macOS 14+ menu bar utility written in Swift (`SwiftUI` + `
 - **Per-App Policies & Language Control:**
   - Independent **Manual Cycle** vs. **Auto-Switch** toggles per language (auto-switch defaults to **EN ↔ RU**, keeping **HE** and additional installed macOS layouts — `UK`, `AR`, `DE`, `FR`, `ES`, `PL` — in manual cycling until opted in).
   - 3-mode per-application rules (**Auto-Switch**, **Suspend Auto-Switch**, **Force EN on Focus**) plus **per-app allowed languages** (e.g., Terminals & IDEs force `EN` on focus and exclude Hebrew by default — customizable per app right from the menu bar popover).
-  - DevOps/CLI pattern shield (`kubectl`, `terraform`, `kebab-case`, flags, inline Markdown `` `backticks` ``), multi-word highlighted text conversion (`⌘ ⇧ Z`), Launch at Login, and optional per-app remembered layout restoration.
+  - DevOps/CLI pattern shield (`kubectl`, `terraform`, `kebab-case`, flags, inline Markdown `` `backticks` ``), **Spotlight / Raycast / Alfred / URL bar (`AXSearchField`) Auto-English**, multi-word highlighted text conversion (`⌘ ⇧ Z`), Launch at Login, and optional per-app remembered layout restoration.
+- **Dotfiles & CLI Integration:**
+  - Export/import & auto-sync all preferences, per-app policies, and personal dictionary to `~/.config/switcher/config.json` (respects `XDG_CONFIG_HOME`).
+  - Built-in CLI (`make install-cli`) for SketchyBar, Raycast scripts, Hammerspoon, and tmux: `switcher status --json`, `switcher set en`, `switcher cycle`, `switcher pause`, `switcher doctor`, `switcher config export|import`.
 - **Privacy First:**
   - 100% offline — zero network requests, zero telemetry, zero keystroke logging to disk.
   - Password boxes and Secure Input fields (`IsSecureEventInputEnabled()`) are strictly ignored and immediately wipe the in-memory buffer.

@@ -216,6 +216,23 @@ public final class AdaptiveLearningStore: ObservableObject {
         persist()
     }
 
+    /// Replaces persisted learned data (used when importing from `~/.config/switcher/config.json`).
+    public func replaceAllLearnedData(
+        permanentIgnoredWords: Set<String>,
+        learnedSwitchRules: [String: SupportedLanguage]
+    ) {
+        self.permanentIgnoredWords = Set(permanentIgnoredWords.map { normalize($0) }.filter { !$0.isEmpty })
+        var cleanedRules: [String: SupportedLanguage] = [:]
+        for (k, v) in learnedSwitchRules {
+            let norm = normalize(k)
+            if !norm.isEmpty {
+                cleanedRules[norm] = v
+            }
+        }
+        self.learnedSwitchRules = cleanedRules
+        persist()
+    }
+
     private func normalize(_ word: String) -> String {
         word.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     }

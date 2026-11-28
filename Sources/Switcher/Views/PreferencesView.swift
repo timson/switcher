@@ -13,6 +13,7 @@ struct PreferencesView: View {
             hotkeySection
             exclusionsSection
             languagesSection
+            dotfilesAndCLISection
             diagnosticsSection
         }
         .formStyle(.grouped)
@@ -96,6 +97,14 @@ struct PreferencesView: View {
                 )
             )
             .disabled(!controller.settings.isAutoSwitchEnabled || !controller.settings.useOnDeviceAI)
+
+            Toggle(
+                "Auto-English in Spotlight, Raycast, Alfred & URL/Search bars",
+                isOn: Binding(
+                    get: { controller.settings.autoEnglishInLaunchersAndSearch },
+                    set: { controller.settings.autoEnglishInLaunchersAndSearch = $0 }
+                )
+            )
 
             Toggle(
                 "Remember keyboard layout per application",
@@ -505,6 +514,46 @@ struct PreferencesView: View {
             }
 
             Text("Additional macOS layouts (Ukrainian, Arabic, German, French, Spanish, Polish) appear automatically once enabled in macOS Keyboard Settings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var dotfilesAndCLISection: some View {
+        Section("Dotfiles Sync & CLI Integration") {
+            Toggle(
+                "Auto-sync config to ~/.config/switcher/config.json",
+                isOn: Binding(
+                    get: { controller.settings.syncDotfilesConfig },
+                    set: {
+                        controller.settings.syncDotfilesConfig = $0
+                        if $0 { _ = controller.exportDotfilesConfig() }
+                    }
+                )
+            )
+
+            Text(controller.dotfilesStore.configURL.path)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+
+            HStack(spacing: 8) {
+                Button("Export Now") {
+                    _ = controller.exportDotfilesConfig()
+                }
+                Button("Import Now") {
+                    _ = controller.importDotfilesConfig()
+                }
+                Spacer()
+            }
+
+            if let msg = controller.dotfilesStatusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("CLI commands (install via `make install-cli`): `switcher status --json`, `switcher set en`, `switcher cycle`, `switcher pause`, `switcher doctor`, `switcher config export`.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
