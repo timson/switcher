@@ -9,7 +9,9 @@ enum SwitcherEntryPoint {
     @MainActor
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if SwitcherCLICommand.isCLIInvocation(arguments: args) {
+        // The lowercase command installed by Make/Homebrew is always a CLI.
+        let installedCLI = Bundle.main.executableURL?.lastPathComponent == "switcher"
+        if installedCLI || SwitcherCLICommand.isCLIInvocation(arguments: args) {
             let code = SwitcherCLI.run(arguments: args)
             Darwin.exit(code)
         }

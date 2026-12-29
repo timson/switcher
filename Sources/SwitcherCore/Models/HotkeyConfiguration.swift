@@ -171,6 +171,7 @@ public struct CustomShortcut: Codable, Equatable, Hashable, Sendable {
 public enum MicroHUDPosition: String, CaseIterable, Codable, Identifiable, Sendable {
     case atTextCaret = "at_text_caret"
     case topCenter = "top_center"
+    case bottomCenter = "bottom_center"
     case nearCursor = "near_cursor"
 
     public var id: String { rawValue }
@@ -179,6 +180,7 @@ public enum MicroHUDPosition: String, CaseIterable, Codable, Identifiable, Senda
         switch self {
         case .atTextCaret: return "At Text Caret (Fallback: Top Center)"
         case .topCenter: return "Top Center (Below Menu Bar)"
+        case .bottomCenter: return "Bottom Center (Above Dock / Console)"
         case .nearCursor: return "Near Mouse Cursor"
         }
     }

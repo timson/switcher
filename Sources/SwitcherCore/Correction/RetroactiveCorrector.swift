@@ -1,271 +1,206 @@
 import Foundation
-import AppKit
-import ApplicationServices
-import Carbon
-import CoreGraphics
 
-/// Performs Phase 3 retroactive text replacement by erasing `deleteCount` characters
-/// via synthetic Backspaces, switching the active macOS input source, injecting the
-/// converted text (via direct Unicode `CGEvent`s or clipboard-preserving paste), and
-/// optionally replaying a swallowed boundary keystroke (`Space`, `Return`, `Tab`, punctuation).
-///
-/// Every synthetic `CGEvent` is created from a `.privateState` event source (preventing
-/// physical held modifiers like `Cmd+Shift` from bleeding into Backspace/text events) and
-/// stamped with `syntheticEventMagicTag` so `GlobalKeyMonitor` ignores its own events.
+/// A previous edit may be undone only at the same caret in the same focused field.
+@MainActor
+public struct EditAnchor {
+    fileprivate let editor: any FocusedTextEditor
+    fileprivate let caret: Int
+}
+
+public enum CorrectionResult {
+    case completed(EditAnchor)
+    case cancelled
+    case failed(String)
+}
+
+/// Native boundary events always pass through. For literal separators we wait for the
+/// editor to insert them. For submission/navigation we only allow an inline AX edit.
+/// No operation synthesizes Backspace, Return or Tab.
 @MainActor
 public final class RetroactiveCorrector {
-    /// Magic 64-bit tag ("SWITCHER" in ASCII) written to `CGEventField.eventSourceUserData`
-    /// so `GlobalKeyMonitor` strictly ignores synthetic events injected by Switcher.
     public nonisolated static let syntheticEventMagicTag: Int64 = 0x5357_4954_4348_4552
+    public typealias Completion = @MainActor (CorrectionResult) -> Void
 
-    public private(set) var isInjecting: Bool = false
+    private let focusedEditor: () -> (any FocusedTextEditor)?
+    private let now: () -> ContinuousClock.Instant
+    private var operation: Task<Void, Never>?
+    private var completion: Completion?
+    private var generation: UInt64 = 0
+    private var restoreSelection: (() -> Void)?
+    public var isInjecting: Bool { completion != nil }
 
-    public init() {}
+    public convenience init() { self.init(focusedEditor: { AccessibilityEditor() }) }
 
-    /// Reads currently highlighted text in the focused macOS UI element using the Accessibility API
-    /// (zero clipboard disruption). Returns `nil` if nothing is selected or secure input is active.
-    public func readSelectedTextViaAccessibility() -> String? {
-        guard !IsSecureEventInputEnabled() else { return nil }
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        let focusErr = AXUIElementCopyAttributeValue(
-            systemWide,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedRef
-        )
-        guard focusErr == .success, let focusedRef else { return nil }
-
-        // Safe CoreFoundation toll-free cast (`AXUIElement` is a CFTypeRef).
-        let focusedElement = focusedRef as! AXUIElement
-        var selectedRef: CFTypeRef?
-        let selErr = AXUIElementCopyAttributeValue(
-            focusedElement,
-            kAXSelectedTextAttribute as CFString,
-            &selectedRef
-        )
-        guard selErr == .success, let selected = selectedRef as? String, !selected.isEmpty else {
-            return nil
-        }
-        return selected
-    }
-
-    /// Replaces the currently highlighted text selection (without sending Backspaces — typing/pasting
-    /// replaces the selection atomically) and switches the active keyboard layout.
-    public func replaceSelection(
-        with replacementText: String,
-        targetLanguage: SupportedLanguage?,
-        preferredSourceID: String?,
-        method: TextInjectionMethod,
-        inputSources: InputSourceManager,
-        onComplete: (@MainActor (Bool) -> Void)? = nil
+    public init(
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        focusedEditor: @escaping () -> (any FocusedTextEditor)?
     ) {
-        replaceText(
-            deleteCount: 0,
-            replacementText: replacementText,
-            targetLanguage: targetLanguage,
-            preferredSourceID: preferredSourceID,
-            replayBoundary: nil,
-            method: method,
-            inputSources: inputSources,
-            onComplete: onComplete
-        )
+        self.now = now
+        self.focusedEditor = focusedEditor
     }
 
-    /// Executes retroactive word replacement asynchronously so `CGEventTap` never blocks.
+    public func readSelection() -> (text: String, anchor: EditAnchor)? {
+        guard let editor = focusedEditor(), editor.isFocused,
+              let selection = editor.selection, (1...2400).contains(selection.length),
+              let text = editor.text(in: selection), editor.isFocused,
+              editor.selection == selection else { return nil }
+        return (text, EditAnchor(editor: editor, caret: selection.location))
+    }
+
+    public func readSelectedTextViaAccessibility() -> String? { readSelection()?.text }
+
+    /// Called before processing a new physical input or focus change.
+    public func cancel() {
+        guard isInjecting else { return }
+        operation?.cancel()
+        finish(.cancelled)
+    }
+
+    private func finish(_ result: CorrectionResult) {
+        let callback = completion
+        generation &+= 1
+        operation = nil
+        completion = nil
+        let restore = restoreSelection
+        restoreSelection = nil
+        switch result {
+        case .cancelled, .failed: restore?()
+        case .completed: break
+        }
+        callback?(result)
+    }
+
+    /// Returns whether the request was accepted. The completion reports actual delivery.
+    /// For manual edits, expectedText must include any already inserted separator.
+    @discardableResult
     public func replaceText(
-        deleteCount: Int,
+        expectedText: String,
         replacementText: String,
-        targetLanguage: SupportedLanguage?,
-        preferredSourceID: String?,
-        replayBoundary: BoundaryKeystroke?,
+        selection: Bool = false,
+        anchor: EditAnchor? = nil,
+        nativeBoundary: BoundaryKeystroke? = nil,
         method: TextInjectionMethod,
-        inputSources: InputSourceManager,
-        onComplete: (@MainActor (Bool) -> Void)? = nil
-    ) {
-        // Strictly refuse to inject anything into secure input fields (password boxes).
-        guard !IsSecureEventInputEnabled() else {
-            onComplete?(false)
-            return
+        switchLayout: @escaping @MainActor () -> Bool,
+        onComplete: @escaping Completion
+    ) -> Bool {
+        let inlineDeadline = now() + .milliseconds(50)
+        guard !isInjecting, !expectedText.isEmpty, !replacementText.isEmpty,
+              let editor = anchor?.editor ?? focusedEditor(), editor.isFocused,
+              let range = editor.selection, range.location >= 0, range.location != NSNotFound,
+              anchor == nil || anchor?.caret == range.location,
+              selection ? range.length == expectedText.utf16.count : range.length == 0 else {
+            onComplete(.cancelled)
+            return false
         }
-        guard !isInjecting else {
-            onComplete?(false)
-            return
+
+        let suffix = nativeBoundary?.literalSuffix ?? ""
+        let actionKey = nativeBoundary != nil && suffix.isEmpty
+        guard !actionKey || (nativeBoundary?.reason == .newline || nativeBoundary?.reason == .tab) else {
+            onComplete(.cancelled)
+            return false
+        }
+        let expected = expectedText + suffix
+        let replacement = replacementText + suffix
+        let start = selection ? range.location : range.location - expectedText.utf16.count
+        guard start >= 0, start <= Int.max - expected.utf16.count, range.location <= Int.max - suffix.utf16.count,
+              start <= Int.max - replacement.utf16.count else {
+            onComplete(.cancelled)
+            return false
+        }
+        let original = NSRange(location: range.location + suffix.utf16.count, length: range.length)
+        let target = NSRange(location: start, length: expected.utf16.count)
+        let updated = NSRange(location: start, length: replacement.utf16.count)
+        let revision = generation
+        completion = onComplete
+
+        func verify() -> Bool {
+            guard generation == revision, editor.isFocused else { return false }
+            let caret = NSRange(location: NSMaxRange(updated), length: 0)
+            let current = editor.selection
+            guard current == updated || current == caret,
+                  editor.text(in: updated)?.utf16.elementsEqual(replacement.utf16) == true else { return false }
+            if current == updated {
+                guard editor.select(caret), editor.selection == caret else { return false }
+            }
+            guard editor.isFocused, generation == revision else { return false }
+            guard switchLayout() else {
+                finish(.failed("Text changed, but the keyboard layout could not be switched. Check Input Sources."))
+                return true
+            }
+            finish(.completed(EditAnchor(editor: editor, caret: caret.location)))
+            return true
         }
 
-        isInjecting = true
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isInjecting = false }
-
-            // Re-verify Secure Input right before posting events.
-            guard !IsSecureEventInputEnabled() else {
-                onComplete?(false)
-                return
+        func apply() -> Bool {
+            guard generation == revision else { return false }
+            // Limit synchronous AX work. Time spent yielding for the native separator
+            // does not count against the input callback's budget.
+            let deadline = suffix.isEmpty ? inlineDeadline : now() + .milliseconds(50)
+            guard editor.isFocused, editor.selection == original,
+                  editor.text(in: target)?.utf16.elementsEqual(expected.utf16) == true,
+                  now() < deadline else {
+                finish(.cancelled)
+                return false
             }
-
-            // 1. Delete the mistyped characters using clean synthetic Backspace events.
-            if deleteCount > 0 {
-                await Self.postBackspaces(count: deleteCount)
-            }
-
-            // 2. Switch the active macOS input source so subsequent typing matches.
-            if let targetLanguage {
-                _ = inputSources.selectLanguage(targetLanguage, preferredSourceID: preferredSourceID)
-            }
-
-            // Brief settle delay so target app finishes processing Backspaces and TIS updates.
-            try? await Task.sleep(nanoseconds: 15_000_000) // 15 ms
-
-            guard !IsSecureEventInputEnabled() else {
-                onComplete?(false)
-                return
-            }
-
-            // 3. Inject converted text.
-            if !replacementText.isEmpty {
-                switch method {
-                case .unicodeEvents:
-                    await Self.postUnicodeString(replacementText)
-                case .clipboardPaste:
-                    await Self.pasteViaPreservedClipboard(replacementText)
+            if target != original {
+                restoreSelection = {
+                    guard editor.isFocused, editor.selection == target,
+                          editor.text(in: target)?.utf16.elementsEqual(expected.utf16) == true else { return }
+                    _ = editor.select(original)
+                }
+                guard editor.select(target) else {
+                    finish(.cancelled)
+                    return false
                 }
             }
-
-            // 4. Replay the swallowed word-boundary keystroke (Space / Return / Tab / punctuation).
-            if let boundary = replayBoundary {
-                try? await Task.sleep(nanoseconds: 8_000_000) // 8 ms
-                Self.postBoundaryKeystroke(boundary)
+            guard editor.isFocused, editor.selection == target,
+                  editor.text(in: target)?.utf16.elementsEqual(expected.utf16) == true,
+                  generation == revision, now() < deadline else {
+                finish(.cancelled)
+                return false
             }
-
-            onComplete?(true)
-        }
-    }
-
-    // MARK: - Synthetic CGEvent Posting
-
-    private static func makePrivateSource() -> CGEventSource? {
-        CGEventSource(stateID: .privateState)
-    }
-
-    private static func tagAndPost(_ event: CGEvent) {
-        event.setIntegerValueField(.eventSourceUserData, value: syntheticEventMagicTag)
-        event.post(tap: .cghidEventTap)
-    }
-
-    private static func postBackspaces(count: Int) async {
-        guard count > 0 else { return }
-        let source = makePrivateSource()
-        let backspaceCode = CGKeyCode(kVK_Delete)
-
-        for _ in 0..<count {
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: backspaceCode, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: backspaceCode, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                tagAndPost(down)
-                tagAndPost(up)
-            }
-            try? await Task.sleep(nanoseconds: 2_500_000) // 2.5 ms pacing
-        }
-    }
-
-    private static func postUnicodeString(_ text: String) async {
-        let source = makePrivateSource()
-
-        for scalarCluster in text {
-            var utf16 = Array(String(scalarCluster).utf16)
-            guard !utf16.isEmpty else { continue }
-
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-                up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-                tagAndPost(down)
-                tagAndPost(up)
-            }
-            try? await Task.sleep(nanoseconds: 2_500_000) // 2.5 ms pacing
-        }
-    }
-
-    /// Clipboard-preserving paste fallback for apps that ignore synthetic Unicode CGEvents.
-    private static func pasteViaPreservedClipboard(_ text: String) async {
-        let pasteboard = NSPasteboard.general
-        let savedItems: [[NSPasteboard.PasteboardType: Data]] = (pasteboard.pasteboardItems ?? []).map { item in
-            var dict: [NSPasteboard.PasteboardType: Data] = [:]
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    dict[type] = data
+            // Never leave a selection we created waiting for an asynchronous key event.
+            // A physical key could overwrite that selection before the event is delivered.
+            let userSelection = selection && nativeBoundary == nil && target == original
+            switch editor.replaceSelection(with: replacement, method: method, allowEvents: userSelection) {
+            case .unavailable:
+                finish(.failed("This field does not support direct replacement. Select the text and use Convert Selection."))
+                return false
+            case .uncertain:
+                finish(.failed("The editor did not confirm the write. Check the text before continuing."))
+            case .applied:
+                if !verify() && generation == revision {
+                    finish(.failed("Could not verify the edit. Check the text before continuing."))
+                }
+            case .posted:
+                // A posted event is not evidence that the editor accepted the text.
+                operation = Task { @MainActor [weak self] in
+                    for _ in 0..<10 {
+                        try? await Task.sleep(for: .milliseconds(8))
+                        guard let self, self.generation == revision else { return }
+                        if !editor.isFocused {
+                            self.finish(.cancelled)
+                            return
+                        }
+                        if verify() { return }
+                    }
+                    guard let self, self.generation == revision else { return }
+                    self.finish(.failed("Could not confirm insertion. Check the text before continuing."))
                 }
             }
-            return dict
-        }
-        let changeCountBefore = pasteboard.changeCount
-
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-
-        let source = makePrivateSource()
-        let vKeyCode = CGKeyCode(kVK_ANSI_V)
-        if let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
-           let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false) {
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            tagAndPost(down)
-            tagAndPost(up)
+            return true
         }
 
-        // Give target app time to read pasteboard before restoring original contents.
-        try? await Task.sleep(nanoseconds: 90_000_000) // 90 ms
-
-        // Only restore if nothing else overwrote the pasteboard in the meantime.
-        if pasteboard.changeCount == changeCountBefore + 1 {
-            pasteboard.clearContents()
-            let restoredItems: [NSPasteboardItem] = savedItems.compactMap { dict in
-                guard !dict.isEmpty else { return nil }
-                let item = NSPasteboardItem()
-                for (type, data) in dict {
-                    item.setData(data, forType: type)
-                }
-                return item
+        if suffix.isEmpty { return apply() }
+        operation = Task { @MainActor [weak self] in
+            // Wait only while the target still contains the exact pre-boundary caret.
+            for _ in 0..<5 {
+                try? await Task.sleep(for: .milliseconds(3))
+                guard let self, self.generation == revision else { return }
+                if !editor.isFocused || editor.selection != range { break }
             }
-            if !restoredItems.isEmpty {
-                pasteboard.writeObjects(restoredItems)
-            }
+            _ = apply()
         }
-    }
-
-    private static func postBoundaryKeystroke(_ boundary: BoundaryKeystroke) {
-        let source = makePrivateSource()
-
-        switch boundary.reason {
-        case .space, .newline, .tab:
-            let code = CGKeyCode(boundary.keyCode)
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                tagAndPost(down)
-                tagAndPost(up)
-            }
-
-        case .punctuation:
-            var utf16 = Array(boundary.character.utf16)
-            guard !utf16.isEmpty else { return }
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
-                down.flags = []
-                up.flags = []
-                down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-                up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-                tagAndPost(down)
-                tagAndPost(up)
-            }
-
-        default:
-            break
-        }
+        return true
     }
 }

@@ -20,7 +20,7 @@ for arg in "$@"; do
     esac
 done
 
-RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION" 2>/dev/null || echo "0.4.0")}"
+RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION")}"
 VERSION="${RAW_VERSION#v}"
 ARCH_SUFFIX="$(uname -m)"
 BUNDLE_ARGS=("release")
@@ -88,6 +88,7 @@ echo "==> Generating SHA-256 checksums..."
 (
     cd "${DIST_DIR}"
     shasum -a 256 "$(basename "${ZIP_PATH}")" "$(basename "${DMG_PATH}")" > "$(basename "${CHECKSUM_PATH}")"
+    shasum -a 256 -c "$(basename "${CHECKSUM_PATH}")"
 )
 
 echo "==> Release artifacts ready in ${DIST_DIR}:"

@@ -6,28 +6,36 @@ A lightweight, native macOS 14+ menu bar utility written in Swift (`SwiftUI` + `
 
 ## Features
 
-- **Zero-Lag Menu Bar Agent:** Runs quietly in the menu bar (`LSUIElement = true`, no Dock icon) showing your active layout badge (`EN`, `RU`, `HE`), quick one-click switching, Pause/Resume toggle, and a live detection inspector.
+- **Menu bar agent** runs quietly in the menu bar (`LSUIElement = true`, no Dock icon) showing your active layout badge (`EN`, `RU`, `HE`), quick one-click switching, Pause/Resume toggle, and an optional live detection inspector.
 - **Instant Manual Layout Cycling & Custom Shortcut Recorder:** Intercepts `⌥ Space` (or `Double-Tap Shift`, `⌃ Space`, `⌘ ⇧ Space`, or **any custom recorded shortcut** via the built-in shortcut recorder) via `CGEventTap` — no macOS input-switcher HUD lag and no stray spaces.
 - **Optional Floating Micro-HUD:** Sleek, non-focus-stealing frosted pill (`EN → RU`) shown briefly (~420 ms) at top-center or near the mouse cursor whenever your layout switches.
-- **Hybrid Offline On-Device Detection (< 1 ms):**
+- **On-device detection**
   - Projects physical ANSI keycodes simultaneously across all enabled layouts via Carbon `UCKeyTranslate` (automatically supports **Standard Russian JCUKEN**, **Russian Phonetic**, **Russian PC**, **Standard Hebrew**, **Hebrew QWERTY**, **US / ABC**).
   - Combines curated lexicons, full macOS ~100K+ system dictionaries (`NSSpellChecker`), Apple neural word embeddings (`NLEmbedding`), sliding-context `NLLanguageRecognizer`, and character n-gram scoring.
 - **Low False-Alarm Precision:**
   - **Typo Shield:** Damerau-Levenshtein distance-1 protection avoids switching on everyday 1-letter typos (`teh`, `helo`, `recieve`, `привте`).
+  - **Identifier protection** preserves words with digits such as `дом2`, `Су-27` and `שלום123`. A recognized English stem can still recover `йцут4` as `qwen4`.
   - **Smart Edge-Case Guards:** Protects domains (`github.com`), filenames (`Package.swift`), slash paths, Shift-typed acronyms (`NASA`, `HTTP`), and laughter (`hahaha`, `חחחחח`), while still catching CapsLock mistypes (`GHBDTN` → `ПРИВЕТ`) and Shift-capitalized Hebrew initials (`Akuo` → `שלום`).
-- **Retroactive Last-Word Correction & Quick Undo:**
-  - Automatically replaces mistyped words on `Space`, `Return` (before sending in chat apps!), `Tab`, or punctuation, and supports manual **Convert Last Word** (`⌘ ⇧ Z`) even for 1–2 letter words.
-  - Press **`Backspace`** immediately after an auto-correction (or **`⌃ ⌥ Z`**) to revert and ignore the word. Undoing a word twice permanently learns never to switch it; manually converting a word twice teaches Switcher to auto-convert it.
+- **Correction and undo**
+  - Switcher checks the focused field, caret and exact text before replacing a word through macOS Accessibility. Space and punctuation pass through first. New typing, a click or a change of focus can cancel a pending correction. Editors without the necessary range and replacement support may skip corrections.
+  - Plain Return, Enter and Tab can trigger a direct edit before the original key reaches the app. Modified keys such as Shift+Return pass through unchanged unless assigned to a hotkey. Switcher never replays a submission or Tab, and offers no undo across these actions.
+  - After a correction with a literal separator, press **Backspace** within four seconds or **⌃ ⌥ Z** while the caret is still at the correction. Navigation, shortcuts and further typing invalidate undo.
+  - **Convert Last Word / Selection** (`⌘ ⇧ Z`) converts the current word or highlighted text. For a selection you made, the default method can fall back to a Unicode event sent to the target app. The optional paste method temporarily places the conversion on the clipboard and restores the previous contents if the clipboard is unchanged.
 - **Per-App Policies & Language Control:**
   - Independent **Manual Cycle** vs. **Auto-Switch** toggles per language (auto-switch defaults to **EN ↔ RU**, keeping **HE** and additional installed macOS layouts — `UK`, `AR`, `DE`, `FR`, `ES`, `PL` — in manual cycling until opted in).
   - 3-mode per-application rules (**Auto-Switch**, **Suspend Auto-Switch**, **Force EN on Focus**) plus **per-app allowed languages** (e.g., Terminals & IDEs force `EN` on focus and exclude Hebrew by default — customizable per app right from the menu bar popover).
   - DevOps/CLI pattern shield (`kubectl`, `terraform`, `kebab-case`, flags, inline Markdown `` `backticks` ``), **Spotlight / Raycast / Alfred / URL bar (`AXSearchField`) Auto-English**, multi-word highlighted text conversion (`⌘ ⇧ Z`), Launch at Login, and optional per-app remembered layout restoration.
-- **Dotfiles & CLI Integration:**
-  - Export/import & auto-sync all preferences, per-app policies, and personal dictionary to `~/.config/switcher/config.json` (respects `XDG_CONFIG_HOME`).
-  - Built-in CLI (`make install-cli`) for SketchyBar, Raycast scripts, Hammerspoon, and tmux: `switcher status --json`, `switcher set en`, `switcher cycle`, `switcher pause`, `switcher doctor`, `switcher config export|import`.
-- **Privacy First:**
-  - 100% offline — zero network requests, zero telemetry, zero keystroke logging to disk.
-  - Password boxes and Secure Input fields (`IsSecureEventInputEnabled()`) are strictly ignored and immediately wipe the in-memory buffer.
+- **Dotfiles and CLI**
+  - Export and import preferences, app policies and learned rules using `switcher config export [file]` and `switcher config import [file]`. The running app receives the validated snapshot. With sync enabled it also updates `~/.config/switcher/config.json` or the corresponding path under `XDG_CONFIG_HOME`.
+  - Run `switcher status --json`, `switcher set en`, `switcher cycle`, `switcher pause`, `switcher toggle` or `switcher doctor`. Pause suspends automatic switching on typing and focus changes. Manual layout controls remain available.
+
+## Privacy and learning
+
+Detection runs locally. **Check for Updates** contacts GitHub when you click it. Switcher skips text capture during macOS Secure Input and in supported password managers. Ordinary apps configured to suspend automatic switching still allow manual conversion.
+
+The **Live Detection Inspector** is off by default. When enabled in Preferences, it retains up to eight committed words in memory, including while the popover is closed. Turning it off, pausing or entering a protected app clears the history. The inspector reports decision time separately from the time needed to verify an edit.
+
+Learning is independent of the inspector. A manual word conversion or undo can save a normalized word and count in local preferences from the first action. Switching back to the original language within five seconds can count as negative feedback. Repeated feedback can create persistent conversion or ignore rules. Preferences also store learned patterns and per-app adjustments. Use **Clear All Learned** in **Dictionary & CLI** to clear local learning. Exported JSON can contain personal words and rules, so review it before sharing.
 
 ---
 
@@ -61,11 +69,17 @@ open build/Switcher.app
 make release
 open build/Switcher.app
 
-# Run all unit tests
+# Run the core and controller tests in both configurations
 make test
+swift test -c release
 
-# Build release ZIP + DMG + SHA256SUMS in dist/
-make dist
+# Install a CLI symlink to the local bundle, or specify an installed app
+make install-cli
+# make install-cli APP_BUNDLE=/Applications/Switcher.app
+
+# Build a universal ZIP and DMG, verify checksums and generate the cask
+make dist-universal
+./scripts/verify-release.sh
 ```
 
 ### Accessibility Permission Tip (Local Rebuilds)
@@ -81,18 +95,21 @@ To keep Accessibility permission across all local rebuilds permanently, create a
 
 ## CI/CD & GitHub Releases
 
-This repository includes two GitHub Actions workflows:
+[CI](.github/workflows/ci.yml) runs the tests, verifies the packaged signature and compares the standalone, bundled and symlinked CLI versions with `VERSION`.
 
-- **CI (`.github/workflows/ci.yml`):** Runs `swift build`, `swift test`, and release `.app` packaging on every push to `main` and pull request.
-- **Release (`.github/workflows/release.yml`):** Triggered automatically on version tags (`v*`) or manually via *Run workflow*. It builds a **Universal binary (`arm64` + `x86_64`)**, packages `Switcher-<version>-macos-universal.zip`, `Switcher-<version>-macos-universal.dmg`, and `SHA256SUMS.txt`, and publishes a GitHub Release.
+The [release workflow](.github/workflows/release.yml) checks that the existing `vX.Y.Z` tag matches both `VERSION` and the checked-out commit before building. For a manual run, choose the tagged commit and enter its matching tag or leave the input empty to derive it from `VERSION`.
 
-### Publishing a Release
+### Publishing a release
+
+Update `VERSION` and `CHANGELOG.md` and commit the release before tagging it.
 
 ```bash
-# Update VERSION and CHANGELOG.md, commit, then tag:
-git tag v0.4.0
-git push origin main --tags
+tag="v$(cat VERSION)"
+git tag "$tag"
+git push origin main "$tag"
 ```
+
+The workflow builds and verifies a universal app, ZIP and DMG. It publishes the archives, `SHA256SUMS.txt` and a generated `switcher.rb` pinned to the final DMG checksum. Use the published cask to update `packaging/homebrew/switcher.rb` after release.
 
 ### Optional: Apple Developer ID Signing & Notarization in CI
 By default, GitHub Releases are ad-hoc signed. To enable full Apple Developer ID signing and notarization automatically in `.github/workflows/release.yml`, add these repository secrets:
@@ -121,12 +138,14 @@ switcher/
 │   └── release.yml
 ├── scripts/
 │   ├── bundle-app.sh
-│   └── package-release.sh
+│   ├── package-release.sh
+│   └── verify-release.sh
 ├── Sources/
 │   ├── SwitcherCore/        # Core engine (TIS, CGEventTap, WordBuffer, Detector, Apple ML, Corrector, Exclusions)
 │   └── Switcher/            # macOS SwiftUI MenuBarExtra & Preferences UI
 └── Tests/
-    └── SwitcherCoreTests/   # Swift Testing unit & integration suites
+    ├── SwitcherCoreTests/   # Detection, input routing, settings and CLI
+    └── SwitcherTests/       # Controller tests with simulated editors and layouts
 ```
 
 ## License

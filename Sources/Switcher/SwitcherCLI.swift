@@ -8,7 +8,28 @@ import SwitcherCore
 /// for integration with SketchyBar, Raycast scripts, Hammerspoon, tmux, and dotfiles workflows.
 @MainActor
 enum SwitcherCLI {
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0"
+    // Keep the CLI's preference domain stable when invoked via a symlink
+    // or a raw SwiftPM executable without a bundle identifier.
+    private static let defaults = DotfilesConfigStore.applicationDefaults
+
+    static let appVersion: String = {
+        // Invoking ~/.local/bin/switcher makes Bundle.main point at ~/.local/bin.
+        // Resolve the link before finding the enclosing .app or SwiftPM resources.
+        let directory = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
+            ?? Bundle.main.bundleURL
+        let appURL = directory.deletingLastPathComponent().deletingLastPathComponent()
+        if appURL.pathExtension == "app",
+           let app = Bundle(url: appURL), app.bundleIdentifier == "com.switcher.app",
+           let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            return version
+        }
+        // A bare SwiftPM build has a resource bundle next to the executable.
+        // Bundle.module would trap if someone copied the executable alone.
+        let resources = directory.appendingPathComponent("Switcher_Switcher.bundle")
+        guard let url = Bundle(url: resources)?.url(forResource: "VERSION", withExtension: nil),
+              let version = try? String(contentsOf: url, encoding: .utf8) else { return "unknown" }
+        return version.trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
 
     static func run(arguments: [String]) -> Int32 {
         let command = SwitcherCLICommand.parse(arguments: arguments)
@@ -42,7 +63,7 @@ enum SwitcherCLI {
             return runSetPaused(false)
 
         case .togglePause:
-            let settings = AppSettings()
+            let settings = AppSettings(defaults: defaults)
             return runSetPaused(!settings.isPaused)
 
         case .doctor:
@@ -64,8 +85,8 @@ enum SwitcherCLI {
 
     private static func runStatus(asJSON: Bool) -> Int32 {
         let inputSources = InputSourceManager()
-        let settings = AppSettings()
-        let exclusions = AppExclusionManager()
+        let settings = AppSettings(defaults: defaults)
+        let exclusions = AppExclusionManager(defaults: defaults)
         let isRunning = isSwitcherMenuBarRunning()
         let axGranted = AXIsProcessTrusted()
 
@@ -126,7 +147,7 @@ enum SwitcherCLI {
 
     private static func runSetLanguage(_ language: SupportedLanguage) -> Int32 {
         let inputSources = InputSourceManager()
-        let settings = AppSettings()
+        let settings = AppSettings(defaults: defaults)
         let preferred = settings.preferredSourceID(for: language)
 
         if inputSources.selectLanguage(language, preferredSourceID: preferred) {
@@ -140,8 +161,8 @@ enum SwitcherCLI {
 
     private static func runCycle() -> Int32 {
         let inputSources = InputSourceManager()
-        let settings = AppSettings()
-        let exclusions = AppExclusionManager()
+        let settings = AppSettings(defaults: defaults)
+        let exclusions = AppExclusionManager(defaults: defaults)
         let pool = exclusions.effectiveCycleLanguages(
             globalCycle: settings.cycleLanguages,
             installed: inputSources.installedSupportedLanguages
@@ -159,7 +180,7 @@ enum SwitcherCLI {
     }
 
     private static func runSetPaused(_ paused: Bool) -> Int32 {
-        let settings = AppSettings()
+        let settings = AppSettings(defaults: defaults)
         settings.isPaused = paused
         let note = paused ? SwitcherIPCNotification.pause : SwitcherIPCNotification.resume
         DistributedNotificationCenter.default().postNotificationName(note, object: nil, userInfo: nil, deliverImmediately: true)
@@ -170,8 +191,8 @@ enum SwitcherCLI {
     private static func runDoctor() -> Int32 {
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
         let inputSources = InputSourceManager()
-        let settings = AppSettings()
-        let exclusions = AppExclusionManager()
+        let settings = AppSettings(defaults: defaults)
+        let exclusions = AppExclusionManager(defaults: defaults)
         let store = DotfilesConfigStore()
         let spellLangs = Set(NSSpellChecker.shared.availableLanguages)
         let enEmbedding = NLEmbedding.wordEmbedding(for: .english) != nil
@@ -197,9 +218,9 @@ enum SwitcherCLI {
         let url = customPath.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
         let store = DotfilesConfigStore(configURL: url)
         let snapshot = DotfilesConfigStore.capture(
-            settings: AppSettings(),
-            exclusions: AppExclusionManager(),
-            adaptiveLearner: AdaptiveLearningStore()
+            settings: AppSettings(defaults: defaults),
+            exclusions: AppExclusionManager(defaults: defaults),
+            adaptiveLearner: AdaptiveLearningStore(defaults: defaults)
         )
         do {
             try store.write(snapshot)
@@ -216,18 +237,28 @@ enum SwitcherCLI {
         let store = DotfilesConfigStore(configURL: url)
         do {
             let loaded = try store.read()
+            let settings = AppSettings(defaults: defaults)
+            let running = isSwitcherMenuBarRunning()
+            let synced = DotfilesConfigStore()
+            if !running && settings.syncDotfilesConfig && store.configURL.standardizedFileURL != synced.configURL.standardizedFileURL {
+                // Otherwise the next launch would restore the previous synced file.
+                try synced.write(loaded)
+            }
             DotfilesConfigStore.apply(
                 loaded,
-                to: AppSettings(),
-                exclusions: AppExclusionManager(),
-                adaptiveLearner: AdaptiveLearningStore()
+                to: settings,
+                exclusions: AppExclusionManager(defaults: defaults),
+                adaptiveLearner: AdaptiveLearningStore(defaults: defaults)
             )
-            DistributedNotificationCenter.default().postNotificationName(
-                SwitcherIPCNotification.reloadConfig,
-                object: nil,
-                userInfo: nil,
-                deliverImmediately: true
-            )
+            if running {
+                let revision = try DotfilesConfigStore.stageCLIImport(loaded, defaults: defaults)
+                DistributedNotificationCenter.default().postNotificationName(
+                    SwitcherIPCNotification.reloadConfig,
+                    object: revision,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+            }
             print("Imported config from \(store.configURL.path)")
             return 0
         } catch {

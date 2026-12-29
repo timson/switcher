@@ -9,6 +9,7 @@ import SwitcherCore
 @MainActor
 final class MicroHUDController {
     private var panel: NSPanel?
+    private var hostingView: NSHostingView<MicroHUDPillView>?
     private var dismissTask: Task<Void, Never>?
 
     init() {}
@@ -38,15 +39,25 @@ final class MicroHUDController {
         dismissTask?.cancel()
 
         let hudView = MicroHUDPillView(title: title, subtitle: subtitle)
-        let hostingView = NSHostingView(rootView: hudView)
-        let fittingSize = hostingView.fittingSize
+        let host: NSHostingView<MicroHUDPillView>
+        if let existing = self.hostingView {
+            existing.rootView = hudView
+            host = existing
+        } else {
+            let created = NSHostingView(rootView: hudView)
+            self.hostingView = created
+            host = created
+        }
+        let fittingSize = host.fittingSize
         let panelSize = NSSize(
             width: max(84, ceil(fittingSize.width)),
             height: max(32, ceil(fittingSize.height))
         )
 
         let hudPanel = ensurePanel()
-        hudPanel.contentView = hostingView
+        if hudPanel.contentView !== host {
+            hudPanel.contentView = host
+        }
         hudPanel.setContentSize(panelSize)
 
         let origin = computeOrigin(for: panelSize, position: position)
@@ -139,6 +150,11 @@ final class MicroHUDController {
             let y = visible.maxY - size.height - 14.0
             return NSPoint(x: round(x), y: round(y))
 
+        case .bottomCenter:
+            let x = visible.midX - (size.width / 2.0)
+            let y = visible.minY + 28.0
+            return NSPoint(x: round(x), y: round(y))
+
         case .nearCursor:
             let rawX = mouseLocation.x + 16.0
             let rawY = mouseLocation.y - size.height - 16.0
@@ -153,6 +169,7 @@ final class MicroHUDController {
     private func queryFocusedTextCaretRect() -> CGRect? {
         guard AXIsProcessTrusted() else { return nil }
         let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.035)
         var focusedRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
               let focusedRef else {
@@ -160,6 +177,7 @@ final class MicroHUDController {
         }
 
         let element = focusedRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.035)
         var rangeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
               let rangeRef else {

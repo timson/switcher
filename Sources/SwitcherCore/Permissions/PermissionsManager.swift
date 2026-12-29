@@ -12,7 +12,8 @@ public final class PermissionsManager: ObservableObject {
 
     nonisolated(unsafe) private var pollTimer: Timer?
 
-    public init() {
+    public init(monitor: Bool = true) {
+        guard monitor else { return }
         self.isAccessibilityGranted = AXIsProcessTrusted()
         if !isAccessibilityGranted {
             startPollingUntilGranted()

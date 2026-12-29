@@ -33,8 +33,12 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 ICON_PNG="${ROOT_DIR}/assets/AppIcon-1024.png"
 ICON_ICNS="${RESOURCES_DIR}/AppIcon.icns"
 
-RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION" 2>/dev/null || echo "0.7.0")}"
+RAW_VERSION="${APP_VERSION:-$(cat "${ROOT_DIR}/VERSION")}"
 APP_SHORT_VERSION="${RAW_VERSION#v}"
+if [[ ! "$APP_SHORT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Expected a numeric X.Y.Z version." >&2
+    exit 1
+fi
 BUILD_NUMBER="${APP_BUILD_NUMBER:-$(date +%Y%m%d%H)}"
 
 cd "${ROOT_DIR}"
@@ -43,19 +47,22 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 if [[ "${UNIVERSAL}" == "true" ]]; then
     echo "==> Building ${APP_NAME} (${CONFIG}, Universal: arm64 + x86_64)..."
-    swift build -c "${CONFIG}" --arch arm64
-    swift build -c "${CONFIG}" --arch x86_64
-
-    ARM_BIN="$(swift build -c "${CONFIG}" --arch arm64 --show-bin-path)/${APP_NAME}"
-    X86_BIN="$(swift build -c "${CONFIG}" --arch x86_64 --show-bin-path)/${APP_NAME}"
-
-    if [[ ! -f "${ARM_BIN}" || ! -f "${X86_BIN}" ]]; then
-        echo "Error: Universal binaries not found at ${ARM_BIN} / ${X86_BIN}" >&2
-        exit 1
-    fi
+    # SwiftPM's Xcode build system can use the same product path for both
+    # architectures. Preserve each slice before starting the next build.
+    SLICES="$(mktemp -d)"
+    trap 'rm -rf "${SLICES}"' EXIT
+    for ARCH in arm64 x86_64; do
+        swift build -c "${CONFIG}" --arch "${ARCH}"
+        BIN_PATH="$(swift build -c "${CONFIG}" --arch "${ARCH}" --show-bin-path)/${APP_NAME}"
+        lipo "${BIN_PATH}" -verify_arch "${ARCH}"
+        cp "${BIN_PATH}" "${SLICES}/${ARCH}"
+    done
 
     echo "==> Creating universal Mach-O binary via lipo..."
-    lipo -create -output "${MACOS_DIR}/${APP_NAME}" "${ARM_BIN}" "${X86_BIN}"
+    lipo -create -output "${MACOS_DIR}/${APP_NAME}" "${SLICES}/arm64" "${SLICES}/x86_64"
+    for ARCH in arm64 x86_64; do
+        lipo "${MACOS_DIR}/${APP_NAME}" -verify_arch "${ARCH}"
+    done
 else
     echo "==> Building ${APP_NAME} (${CONFIG})..."
     swift build -c "${CONFIG}"
@@ -153,6 +160,10 @@ else
 fi
 
 codesign --verify --deep --strict "${APP_BUNDLE}"
+[[ "$("${MACOS_DIR}/${APP_NAME}" version)" == "Switcher ${APP_SHORT_VERSION}" ]] || {
+    echo "Packaged CLI version does not match the bundle." >&2
+    exit 1
+}
 
 echo "==> Done! Launch with:"
 echo "    open \"${APP_BUNDLE}\""

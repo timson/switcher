@@ -23,7 +23,9 @@ jobs:
         run: swift --version
 
       - name: Build Swift package
-        run: swift build -c release
+        run: |
+          swift build -c release
+          test "$(swift run -c release --skip-build Switcher version)" = "Switcher $(cat VERSION)"
 
       - name: Run unit tests
         run: swift test
@@ -33,3 +35,6 @@ jobs:
           chmod +x scripts/bundle-app.sh
           ./scripts/bundle-app.sh release
           codesign --verify --deep --strict build/Switcher.app
+          test "$(build/Switcher.app/Contents/MacOS/Switcher version)" = "Switcher $(cat VERSION)"
+          ln -s "$PWD/build/Switcher.app/Contents/MacOS/Switcher" "$RUNNER_TEMP/switcher"
+          test "$("$RUNNER_TEMP/switcher" version)" = "Switcher $(cat VERSION)"

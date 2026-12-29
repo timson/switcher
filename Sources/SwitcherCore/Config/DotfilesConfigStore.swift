@@ -137,13 +137,34 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
     public struct AdaptiveDictionarySnapshot: Codable, Equatable, Sendable {
         public var permanentIgnoredWords: [String]
         public var learnedSwitchRules: [String: SupportedLanguage]
+        public var learnedProtectedSuffixes: [String]
+        public var learnedProtectedPrefixes: [String]
 
         public init(
             permanentIgnoredWords: [String],
-            learnedSwitchRules: [String: SupportedLanguage]
+            learnedSwitchRules: [String: SupportedLanguage],
+            learnedProtectedSuffixes: [String] = [],
+            learnedProtectedPrefixes: [String] = []
         ) {
             self.permanentIgnoredWords = permanentIgnoredWords
             self.learnedSwitchRules = learnedSwitchRules
+            self.learnedProtectedSuffixes = learnedProtectedSuffixes
+            self.learnedProtectedPrefixes = learnedProtectedPrefixes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case permanentIgnoredWords
+            case learnedSwitchRules
+            case learnedProtectedSuffixes
+            case learnedProtectedPrefixes
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            permanentIgnoredWords = try c.decodeIfPresent([String].self, forKey: .permanentIgnoredWords) ?? []
+            learnedSwitchRules = try c.decodeIfPresent([String: SupportedLanguage].self, forKey: .learnedSwitchRules) ?? [:]
+            learnedProtectedSuffixes = try c.decodeIfPresent([String].self, forKey: .learnedProtectedSuffixes) ?? []
+            learnedProtectedPrefixes = try c.decodeIfPresent([String].self, forKey: .learnedProtectedPrefixes) ?? []
         }
     }
 
@@ -163,12 +184,39 @@ public struct SwitcherDotfilesConfig: Codable, Equatable, Sendable {
         self.appPolicies = appPolicies
         self.adaptiveDictionary = adaptiveDictionary
     }
+
+    /// Reject invalid input before mutating any live preferences.
+    fileprivate func validate() throws {
+        func invalid(_ message: String) -> NSError {
+            NSError(domain: "com.switcher.app.config", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        guard schemaVersion == 1 else {
+            throw invalid("Unsupported config schema version \(schemaVersion).")
+        }
+        guard !settings.cycleLanguages.isEmpty,
+              Set(settings.cycleLanguages).count == settings.cycleLanguages.count,
+              Set(settings.autoSwitchLanguages).count == settings.autoSwitchLanguages.count else {
+            throw invalid("Choose at least one cycle language and remove duplicate languages.")
+        }
+        guard (2...5).contains(settings.minimumWordLength),
+              (200...600).contains(settings.doubleTapIntervalMs) else {
+            throw invalid("Use a minimum word length of 2–5 and a double-tap interval of 200–600 ms.")
+        }
+        let shortcuts = [settings.customCycleShortcut, settings.customConvertShortcut, settings.customUndoShortcut]
+        guard shortcuts.compactMap({ $0 }).allSatisfy(\.isValidGlobalHotkey) else {
+            throw invalid("Custom shortcuts must include Command, Control or Option, or use a function key.")
+        }
+    }
 }
 
 /// Manages reading and writing `~/.config/switcher/config.json` (respecting `XDG_CONFIG_HOME`)
 /// for clean dotfiles version control and CLI config import/export.
 public struct DotfilesConfigStore: Sendable {
     public let configURL: URL
+
+    public static var applicationDefaults: UserDefaults {
+        UserDefaults(suiteName: "com.switcher.app") ?? .standard
+    }
 
     public init(configURL: URL? = nil) {
         if let configURL {
@@ -210,8 +258,43 @@ public struct DotfilesConfigStore: Sendable {
 
     public func read() throws -> SwitcherDotfilesConfig {
         let data = try Data(contentsOf: configURL)
-        let decoder = JSONDecoder()
-        return try decoder.decode(SwitcherDotfilesConfig.self, from: data)
+        let config = try JSONDecoder().decode(SwitcherDotfilesConfig.self, from: data)
+        try config.validate()
+        return config
+    }
+
+    /// The CLI and the app may use different XDG_CONFIG_HOME directories. Hand off
+    /// the actual snapshot privately and send only a revision through distributed notifications.
+    private static let pendingKey = "switcher.pendingCLIImport"
+
+    private struct PendingImport: Codable {
+        let revision: String
+        let config: SwitcherDotfilesConfig
+    }
+
+    public static func stageCLIImport(
+        _ config: SwitcherDotfilesConfig,
+        defaults: UserDefaults
+    ) throws -> String {
+        try config.validate()
+        let pending = PendingImport(revision: UUID().uuidString, config: config)
+        defaults.set(try JSONEncoder().encode(pending), forKey: pendingKey)
+        // This process exits immediately after notifying another process.
+        guard defaults.synchronize() else { throw CocoaError(.fileWriteUnknown) }
+        return pending.revision
+    }
+
+    public static func pendingCLIImport(
+        revision: String,
+        defaults: UserDefaults = applicationDefaults
+    ) throws -> SwitcherDotfilesConfig? {
+        guard UUID(uuidString: revision) != nil,
+              let data = defaults.data(forKey: pendingKey) else { return nil }
+        let pending = try JSONDecoder().decode(PendingImport.self, from: data)
+        guard pending.revision == revision else { return nil }
+        defaults.removeObject(forKey: pendingKey)
+        try pending.config.validate()
+        return pending.config
     }
 
     /// Captures live state from `AppSettings`, `AppExclusionManager`, and `AdaptiveLearningStore`.
@@ -252,7 +335,9 @@ public struct DotfilesConfigStore: Sendable {
         )
         let adaptiveSnap = SwitcherDotfilesConfig.AdaptiveDictionarySnapshot(
             permanentIgnoredWords: adaptiveLearner.permanentIgnoredWords.sorted(),
-            learnedSwitchRules: adaptiveLearner.learnedSwitchRules
+            learnedSwitchRules: adaptiveLearner.learnedSwitchRules,
+            learnedProtectedSuffixes: adaptiveLearner.learnedProtectedSuffixes.sorted(),
+            learnedProtectedPrefixes: adaptiveLearner.learnedProtectedPrefixes.sorted()
         )
         return SwitcherDotfilesConfig(
             schemaVersion: 1,
@@ -304,7 +389,9 @@ public struct DotfilesConfigStore: Sendable {
         exclusions.replaceAllRules(config.appPolicies)
         adaptiveLearner.replaceAllLearnedData(
             permanentIgnoredWords: Set(config.adaptiveDictionary.permanentIgnoredWords),
-            learnedSwitchRules: config.adaptiveDictionary.learnedSwitchRules
+            learnedSwitchRules: config.adaptiveDictionary.learnedSwitchRules,
+            learnedProtectedSuffixes: Set(config.adaptiveDictionary.learnedProtectedSuffixes),
+            learnedProtectedPrefixes: Set(config.adaptiveDictionary.learnedProtectedPrefixes)
         )
     }
 }

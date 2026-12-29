@@ -41,17 +41,20 @@ public struct DetectionConfig: Equatable, Sendable {
     public var sensitivity: DetectionSensitivity
     public var useOnDeviceAI: Bool
     public var enableTypoShield: Bool
+    public var requireDictionaryMatch: Bool
 
     public init(
         minimumWordLength: Int = 3,
         sensitivity: DetectionSensitivity = .balanced,
         useOnDeviceAI: Bool = true,
-        enableTypoShield: Bool = true
+        enableTypoShield: Bool = true,
+        requireDictionaryMatch: Bool = false
     ) {
         self.minimumWordLength = max(2, minimumWordLength)
         self.sensitivity = sensitivity
         self.useOnDeviceAI = useOnDeviceAI
         self.enableTypoShield = enableTypoShield
+        self.requireDictionaryMatch = requireDictionaryMatch
     }
 }
 
@@ -173,7 +176,8 @@ public struct LanguageDetector: Sendable {
         config: DetectionConfig = DetectionConfig(),
         ignoredWords: Set<String> = [],
         learnedSwitchRules: [String: SupportedLanguage] = [:],
-        context: TypingContextTracker = TypingContextTracker()
+        context: TypingContextTracker = TypingContextTracker(),
+        adaptivePatterns: AdaptivePatternSnapshot = .empty
     ) -> DetectionDecision {
         let startTime = CFAbsoluteTimeGetCurrent()
         func finish(
@@ -194,10 +198,13 @@ public struct LanguageDetector: Sendable {
 
         let original = committedWord.text
         let lowerOriginal = original.lowercased()
+        let normalizedStem = AdaptiveLearningStore.normalizeStem(lowerOriginal)
         let candidatesPool = candidateLanguages.isEmpty ? SupportedLanguage.allCases : candidateLanguages
 
-        // 1. Respect session & permanently learned never-switch words.
-        if ignoredWords.contains(lowerOriginal) {
+        // 1. Respect session & permanently learned never-switch words, punctuation stems, and adaptive patterns.
+        if ignoredWords.contains(lowerOriginal)
+            || (!normalizedStem.isEmpty && ignoredWords.contains(normalizedStem))
+            || adaptivePatterns.isProtectedToken(lowerOriginal) {
             return finish(.keepCurrent(reason: "Whitelisted / ignored word"))
         }
 
@@ -223,8 +230,60 @@ public struct LanguageDetector: Sendable {
             return finish(.switchTo(learnedTarget), winning: winner, candidates: [winner])
         }
 
+        // 2b. Generic Rule C — Cross-Script Alphanumeric & Domain Recovery (non-Latin -> EN):
+        // Recover mistyped Latin domains (`тфыюдфт` -> `nas.lan`) and alphanumeric identifiers
+        // (`йцут4` -> `qwen4`, `пзе4` -> `gpt4`, `л8ы` -> `k8s`, `фкь64` -> `arm64`) BEFORE nonProseSkipReason rejects digits/dots.
+        if let curLang = currentLanguage,
+           (curLang == .russian || curLang == .ukrainian || curLang == .hebrew || curLang == .arabic),
+           candidatesPool.contains(.english),
+           !LanguageLexicons.contains(lowerOriginal, in: curLang) {
+            let enProjected = mapper.project(committedWord.entries, to: .english)
+            let nonLatinLetterCount = original.filter { isLetter($0, in: curLang) }.count
+
+            // 1. Cross-script domain recovery (`host.ext`).
+            if nonLatinLetterCount > 0,
+               isCleanLatinDomainToken(enProjected, adaptivePatterns: adaptivePatterns) {
+                let winner = CandidateScore(
+                    language: .english,
+                    projectedText: enProjected,
+                    cleanedWord: enProjected,
+                    resolvedReplacementText: enProjected,
+                    score: 4.5,
+                    isDictionaryMatch: true,
+                    isStructurallyValid: true,
+                    strippedPunctuation: false,
+                    note: "Cross-script domain recovery"
+                )
+                return finish(.switchTo(.english), winning: winner, candidates: [winner])
+            }
+
+            // 2. A digit alone is weak evidence: even `дом2` projects to an ASCII identifier (`ljv2`).
+            let originalHasAsciiDigit = original.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
+            if nonLatinLetterCount >= 2 && originalHasAsciiDigit,
+               enProjected.count >= config.minimumWordLength,
+               isKnownEnglishIdentifier(enProjected) {
+                let winner = CandidateScore(
+                    language: .english,
+                    projectedText: enProjected,
+                    cleanedWord: enProjected,
+                    resolvedReplacementText: enProjected,
+                    score: 4.5,
+                    isDictionaryMatch: true,
+                    isStructurallyValid: true,
+                    strippedPunctuation: false,
+                    note: "Cross-script alphanumeric recovery"
+                )
+                return finish(.switchTo(.english), winning: winner, candidates: [winner])
+            }
+        }
+
         // 3. Skip non-prose tokens: URLs, file names, emails, acronyms, laughter/mash, code identifiers.
-        if let skipReason = nonProseSkipReason(entries: committedWord.entries, originalText: original, currentLanguage: currentLanguage) {
+        if let skipReason = nonProseSkipReason(
+            entries: committedWord.entries,
+            originalText: original,
+            currentLanguage: currentLanguage,
+            adaptivePatterns: adaptivePatterns
+        ) {
             return finish(.keepCurrent(reason: skipReason))
         }
 
@@ -255,12 +314,13 @@ public struct LanguageDetector: Sendable {
         }
 
         // 4. Project physical keycodes simultaneously into all enabled candidate languages & score.
+        // Typo Shield (`NSSpellChecker.guesses`) is intentionally deferred until Step 10 so it
+        // runs ONLY right before a non-dictionary auto-switch.
         let activeOracle: any LinguisticOracle = config.useOnDeviceAI ? oracle : NullLinguisticOracle()
         let projections = mapper.projectAll(committedWord.entries, languages: candidatesPool)
 
         let scored = candidatesPool.map { lang -> CandidateScore in
             let projected = projections[lang] ?? ""
-            let isCurrent = (lang == currentLanguage)
             let recentWords = context.recentWords(for: lang)
             return scoreCandidate(
                 entries: committedWord.entries,
@@ -271,7 +331,8 @@ public struct LanguageDetector: Sendable {
                 previousAmbiguousEntries: context.previousAmbiguousEntries,
                 mapper: mapper,
                 oracle: activeOracle,
-                checkTypoShield: isCurrent && config.enableTypoShield
+                checkTypoShield: false,
+                adaptivePatterns: adaptivePatterns
             )
         }
 
@@ -318,20 +379,6 @@ public struct LanguageDetector: Sendable {
             )
         }
 
-        // 8. Typo Shield: if the typed word is a 1-edit typo of a real word in the current layout
-        // (e.g., "teh", "helo", "recieve", "привте") and the competing language is NOT a known dictionary word,
-        // protect the user from a false-alarm layout switch!
-        if let current = currentCandidate,
-           current.isStructurallyValid,
-           current.isTypoProtected,
-           !best.isAnyDictionaryMatch {
-            return finish(
-                .keepCurrent(reason: "Typo shield: close typo in \(current.language.badge)"),
-                winning: current,
-                candidates: scored
-            )
-        }
-
         let effectiveLength = best.cleanedWord.count
         let allowsTwoCharDictHit = effectiveLength == 2
             && config.minimumWordLength <= 2
@@ -346,7 +393,15 @@ public struct LanguageDetector: Sendable {
             )
         }
 
-        // 9. For non-dictionary candidates, require length >= 3 and solid score.
+        // 8. For non-dictionary candidates, enforce Search/URL field guard, length >= 3, and solid score.
+        if config.requireDictionaryMatch && !best.isAnyDictionaryMatch {
+            return finish(
+                .keepCurrent(reason: "Search/URL field requires dictionary match"),
+                winning: best,
+                candidates: scored
+            )
+        }
+
         if !best.isAnyDictionaryMatch {
             if effectiveLength < 3 {
                 return finish(.keepCurrent(reason: "Short non-dictionary token"), winning: best, candidates: scored)
@@ -356,20 +411,96 @@ public struct LanguageDetector: Sendable {
             }
         }
 
-        // 10. Compare best candidate against current active layout (incorporating contextual sentence inertia).
+        // 9. Compare best candidate against current active layout (incorporating contextual inertia & adaptive patterns).
+        // Generic Rule D (Adaptive App Shield): after 2+ recent false positives in this app, require a dictionary match.
+        if adaptivePatterns.extraConfidenceMargin >= 0.35 && !best.isAnyDictionaryMatch {
+            return finish(
+                .keepCurrent(reason: "Adaptive app shield requires dictionary match"),
+                winning: best,
+                candidates: scored
+            )
+        }
+
         if let current = currentCandidate {
             if !current.isStructurallyValid {
+                // Generic Rule A — Dual-Role Punctuation Symmetry:
+                // Never blindly switch a token containing non-letter ASCII punctuation (e.g., `nas.lna`, `.en`, `.env`, `let;s`, `yes,s`)
+                // unless the winning projection is an actual dictionary match (e.g., `.vjh` -> `юмор`, `ctccb.` -> `сессию`, `ghbdtn,` -> `привет,`).
+                if !original.allSatisfy(\.isLetter) && !best.isAnyDictionaryMatch {
+                    return finish(
+                        .keepCurrent(reason: "Punctuation token requires dictionary match"),
+                        winning: best,
+                        candidates: scored
+                    )
+                }
                 return finish(.switchTo(best.language), winning: best, candidates: scored)
+            }
+
+            // Generic Rule B — Short Pronounceable Word Protection (e.g., `"tim,"` on EN vs obscure RU `"ешь"`):
+            // Protect pronounceable <=3-letter tokens in the active language against non-curated switches.
+            var shortWordMarginBump = 0.0
+            if current.cleanedWord.count <= 3,
+               containsVowel(current.cleanedWord.lowercased(), in: current.language),
+               !best.isDictionaryMatch {
+                if current.strippedPunctuation {
+                    return finish(
+                        .keepCurrent(reason: "Short pronounceable word with punctuation requires curated match"),
+                        winning: best,
+                        candidates: scored
+                    )
+                }
+                shortWordMarginBump = 0.65
             }
 
             // Gentle inertia: when the user just typed 2+ consecutive valid words in the current language,
             // require a slightly higher margin for non-dictionary switches (protects proper nouns mid-sentence).
             let streak = context.consecutiveValidStreak(in: current.language)
             let inertiaBump = (streak >= 2 && !best.isAnyDictionaryMatch) ? 0.35 : 0.0
-            let requiredMargin = config.sensitivity.confidenceMargin + inertiaBump
+            let requiredMargin = config.sensitivity.confidenceMargin
+                + inertiaBump
+                + shortWordMarginBump
+                + adaptivePatterns.extraConfidenceMargin
 
             let margin = best.score - current.score
             if margin >= requiredMargin {
+                // 10. Lazy Typo Shield: ONLY invoked right before switching to a non-dictionary candidate
+                // after all length, score, and confidence margin checks have already passed.
+                if config.useOnDeviceAI && config.enableTypoShield,
+                   current.isStructurallyValid,
+                   !current.isAnyDictionaryMatch,
+                   !best.isAnyDictionaryMatch {
+                    let typoAssessment = activeOracle.assess(
+                        word: current.cleanedWord.lowercased(),
+                        language: current.language,
+                        recentContext: context.recentWords(for: current.language),
+                        checkTypoShield: true
+                    )
+                    if typoAssessment.isCloseTypoInLanguage {
+                        let protectedCurrent = CandidateScore(
+                            language: current.language,
+                            projectedText: current.projectedText,
+                            cleanedWord: current.cleanedWord,
+                            resolvedReplacementText: current.resolvedReplacementText,
+                            score: current.score,
+                            isDictionaryMatch: current.isDictionaryMatch,
+                            isSystemDictionaryMatch: current.isSystemDictionaryMatch,
+                            isTypoProtected: true,
+                            mlConfidence: current.mlConfidence,
+                            isStructurallyValid: current.isStructurallyValid,
+                            strippedPunctuation: current.strippedPunctuation,
+                            isAmbiguousTrailingPunctuation: current.isAmbiguousTrailingPunctuation,
+                            note: "Close typo (protected)"
+                        )
+                        let updatedScored = scored.map {
+                            $0.language == current.language ? protectedCurrent : $0
+                        }
+                        return finish(
+                            .keepCurrent(reason: "Typo shield: close typo in \(current.language.badge)"),
+                            winning: protectedCurrent,
+                            candidates: updatedScored
+                        )
+                    }
+                }
                 return finish(.switchTo(best.language), winning: best, candidates: scored)
             } else {
                 return finish(
@@ -402,19 +533,21 @@ public struct LanguageDetector: Sendable {
             return SupportedLanguage.nextLanguage(after: currentLanguage, in: pool)
         }
 
+        let originalText = entries.map(\.character).joined()
         let projections = mapper.projectAll(entries, languages: otherLanguages)
         let scoredOthers = otherLanguages
             .map {
                 scoreCandidate(
                     entries: entries,
-                    originalText: entries.map(\.character).joined(),
+                    originalText: originalText,
                     projected: projections[$0] ?? "",
                     language: $0,
                     recentContext: [],
                     previousAmbiguousEntries: nil,
                     mapper: mapper,
                     oracle: oracle,
-                    checkTypoShield: false
+                    checkTypoShield: false,
+                    adaptivePatterns: .empty
                 )
             }
             .sorted { $0.score > $1.score }
@@ -422,6 +555,36 @@ public struct LanguageDetector: Sendable {
         if let best = scoredOthers.first, best.isStructurallyValid {
             return best.language
         }
+
+        // Cross-script domain/alphanumeric shortcut for manual convert (e.g., `тфыюдфт` -> `nas.lan`, `йцут4` -> `qwen4`).
+        if otherLanguages.contains(.english), let enProj = projections[.english],
+           isCleanLatinDomainToken(enProj, adaptivePatterns: .empty) || isCleanLatinAlphanumericIdentifier(enProj) {
+            return .english
+        }
+
+        // Stem-aware fallback: evaluate letter-only stems when tokens contain digits or internal dots.
+        let scoredStems = otherLanguages
+            .compactMap { lang -> CandidateScore? in
+                let projected = projections[lang] ?? ""
+                let lettersOnly = String(projected.filter(\.isLetter))
+                guard !lettersOnly.isEmpty else { return nil }
+                return evaluateSingleProjection(
+                    projected: lettersOnly,
+                    language: lang,
+                    recentContext: [],
+                    previousAmbiguousEntries: nil,
+                    mapper: mapper,
+                    oracle: oracle,
+                    checkTypoShield: false,
+                    adaptivePatterns: .empty
+                )
+            }
+            .sorted { $0.score > $1.score }
+
+        if let bestStem = scoredStems.first, bestStem.isStructurallyValid {
+            return bestStem.language
+        }
+
         return SupportedLanguage.nextLanguage(after: currentLanguage, in: pool)
     }
 
@@ -436,7 +599,8 @@ public struct LanguageDetector: Sendable {
         previousAmbiguousEntries: [KeystrokeEntry]?,
         mapper: KeycodeLayoutMapper,
         oracle: any LinguisticOracle,
-        checkTypoShield: Bool
+        checkTypoShield: Bool,
+        adaptivePatterns: AdaptivePatternSnapshot
     ) -> CandidateScore {
         let baseScore = evaluateSingleProjection(
             projected: projected,
@@ -445,7 +609,8 @@ public struct LanguageDetector: Sendable {
             previousAmbiguousEntries: previousAmbiguousEntries,
             mapper: mapper,
             oracle: oracle,
-            checkTypoShield: checkTypoShield
+            checkTypoShield: checkTypoShield,
+            adaptivePatterns: adaptivePatterns
         )
 
         // Trailing punctuation preservation & ambiguity guard:
@@ -467,7 +632,8 @@ public struct LanguageDetector: Sendable {
                 previousAmbiguousEntries: previousAmbiguousEntries,
                 mapper: mapper,
                 oracle: oracle,
-                checkTypoShield: false
+                checkTypoShield: false,
+                adaptivePatterns: adaptivePatterns
             )
 
             let fullIsWord = baseScore.isStructurallyValid && baseScore.isAnyDictionaryMatch
@@ -520,7 +686,8 @@ public struct LanguageDetector: Sendable {
         previousAmbiguousEntries: [KeystrokeEntry]?,
         mapper: KeycodeLayoutMapper,
         oracle: any LinguisticOracle,
-        checkTypoShield: Bool
+        checkTypoShield: Bool,
+        adaptivePatterns: AdaptivePatternSnapshot
     ) -> CandidateScore {
         let (cleaned, stripped) = stripEdgeSentencePunctuation(projected, for: language)
         guard !cleaned.isEmpty else {
@@ -554,25 +721,27 @@ public struct LanguageDetector: Sendable {
         let isCuratedDict = LanguageLexicons.contains(lower, in: language)
         var score = ngramScorer.score(lower, for: language)
 
-        // Layer 2: Curated offline lexicon boost.
+        // Layer 2 & 3: Curated offline lexicon boost (skips AppleSpell/ML completely on curated hits)
+        // vs. On-device Apple intelligence (macOS 100K+ NSSpellChecker + NLEmbedding + NLLanguageRecognizer).
+        let assessment: OracleAssessment
         if isCuratedDict {
-            score += 2.60
-        }
+            score += 2.85
+            assessment = .empty
+        } else {
+            assessment = oracle.assess(
+                word: lower,
+                language: language,
+                recentContext: recentContext,
+                checkTypoShield: checkTypoShield
+            )
 
-        // Layer 3: On-device Apple intelligence (macOS 100K+ NSSpellChecker + NLEmbedding + NLLanguageRecognizer).
-        let assessment = oracle.assess(
-            word: lower,
-            language: language,
-            recentContext: recentContext,
-            checkTypoShield: checkTypoShield && !isCuratedDict
-        )
+            if assessment.isKnownSystemWord {
+                score += 1.95
+            }
 
-        if assessment.isKnownSystemWord {
-            score += isCuratedDict ? 0.35 : 1.95
-        }
-
-        if assessment.mlLanguageConfidence >= 0.55 {
-            score += assessment.mlLanguageConfidence * 0.70
+            if assessment.mlLanguageConfidence >= 0.55 {
+                score += assessment.mlLanguageConfidence * 0.70
+            }
         }
 
         // Layer 4: Two-word contextual continuity (if previous word was ambiguous, e.g. 2-letter `jy` -> `он`
@@ -593,6 +762,9 @@ public struct LanguageDetector: Sendable {
             language: language,
             isDictionaryMatch: isCuratedDict || assessment.isKnownSystemWord
         )
+
+        // Generic Rule D — Online adaptive character trigram bias.
+        score += adaptivePatterns.trigramScoreAdjustment(for: lower, language: language)
 
         // Slight preference for candidates that didn't discard trailing punctuation.
         if stripped && !isCuratedDict && !assessment.isKnownSystemWord {
@@ -777,13 +949,96 @@ public struct LanguageDetector: Sendable {
         }
     }
 
+    private func containsVowel(_ lower: String, in language: SupportedLanguage) -> Bool {
+        switch language {
+        case .english, .german, .french, .spanish, .polish:
+            let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y", "ä", "ö", "ü", "é", "è", "ê", "à", "á", "í", "ó", "ú", "ą", "ę"]
+            return lower.contains { vowels.contains($0) }
+        case .russian:
+            let vowels: Set<Character> = ["а", "е", "ё", "и", "о", "у", "ы", "э", "ю", "я"]
+            return lower.contains { vowels.contains($0) }
+        case .ukrainian:
+            let vowels: Set<Character> = ["а", "е", "є", "и", "і", "ї", "о", "у", "ю", "я"]
+            return lower.contains { vowels.contains($0) }
+        case .hebrew:
+            let matres: Set<Character> = ["א", "ה", "ו", "י"]
+            return lower.contains { matres.contains($0) }
+        case .arabic:
+            let matres: Set<Character> = ["ا", "و", "ي", "ى", "أ", "إ", "آ"]
+            return lower.contains { matres.contains($0) }
+        }
+    }
+
+    private func isCleanLatinDomainToken(_ text: String, adaptivePatterns: AdaptivePatternSnapshot) -> Bool {
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return false }
+        guard let dotIdx = text.lastIndex(of: "."),
+              dotIdx > text.startIndex,
+              text.index(after: dotIdx) < text.endIndex else {
+            return false
+        }
+        let host = String(text[..<dotIdx])
+        let ext = String(text[text.index(after: dotIdx)...]).lowercased()
+
+        guard Self.knownDomainsAndExtensions.contains(ext)
+                || adaptivePatterns.learnedProtectedSuffixes.contains(ext) else {
+            return false
+        }
+
+        var asciiLetterCount = 0
+        for ch in host {
+            if isLetter(ch, in: .english) {
+                asciiLetterCount += 1
+            } else if ch.isASCII && (ch.isNumber || ch == "-") {
+                continue
+            } else {
+                return false
+            }
+        }
+        return asciiLetterCount >= 2
+    }
+
+    private func isCleanLatinAlphanumericIdentifier(_ text: String) -> Bool {
+        guard let first = text.first, isLetter(first, in: .english) else { return false }
+        var asciiLetterCount = 0
+        var asciiDigitCount = 0
+        for ch in text {
+            if isLetter(ch, in: .english) {
+                asciiLetterCount += 1
+            } else if ch.isASCII && ch.isNumber {
+                asciiDigitCount += 1
+            } else if ch == "." || ch == "_" || ch == "-" {
+                continue
+            } else {
+                return false
+            }
+        }
+        return asciiLetterCount >= 2 && asciiDigitCount >= 1
+    }
+
+    /// Automatic recovery requires a known identifier (`k8s`) or a recognized product with a
+    /// numeric version (`qwen4`, `gpt-4`). Manual conversion can still handle arbitrary identifiers.
+    private func isKnownEnglishIdentifier(_ text: String) -> Bool {
+        guard isCleanLatinAlphanumericIdentifier(text) else { return false }
+        let lower = text.lowercased()
+        if LanguageLexicons.englishTechnicalWhitelist.contains(lower) { return true }
+
+        let stem = String(lower.prefix { $0.isASCII && $0.isLetter })
+        guard stem.count >= 3,
+              LanguageLexicons.englishTechnicalWhitelist.contains(stem) || LanguageLexicons.brandWords.contains(stem)
+        else { return false }
+        var version = lower.dropFirst(stem.count)
+        if version.first == "-" { version = version.dropFirst() }
+        return !version.isEmpty && version.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     /// Comprehensive false-alarm filter for non-prose & DevOps tokens:
     /// URLs, domains, file extensions, paths, emails, mentions, hashtags, CLI flags (`-rf`, `--all`),
     /// `key=value`, `ns::sym`, `kebab-case`, inline backticks, digits, camelCase, Shift-acronyms, and laughter.
     private func nonProseSkipReason(
         entries: [KeystrokeEntry],
         originalText: String,
-        currentLanguage: SupportedLanguage?
+        currentLanguage: SupportedLanguage?,
+        adaptivePatterns: AdaptivePatternSnapshot
     ) -> String? {
         if originalText.contains("@") || originalText.contains("_") || originalText.contains("://")
             || originalText.contains("::") || originalText.contains("->") || originalText.contains("=") {
@@ -805,7 +1060,8 @@ public struct LanguageDetector: Sendable {
             }
             if let dotIndex = lower.lastIndex(of: "."), dotIndex > lower.startIndex {
                 let ext = String(lower[lower.index(after: dotIndex)...])
-                if Self.knownDomainsAndExtensions.contains(ext) {
+                if Self.knownDomainsAndExtensions.contains(ext)
+                    || adaptivePatterns.learnedProtectedSuffixes.contains(ext) {
                     return "Domain or filename (.\(ext))"
                 }
             }
@@ -884,8 +1140,9 @@ public struct LanguageDetector: Sendable {
     }
 
     private static let knownDomainsAndExtensions: Set<String> = [
-        // Top-level domains
+        // Top-level domains & generic RFC/local network TLDs
         "com", "org", "net", "io", "dev", "ai", "app", "co", "il", "ru", "uk", "de", "fr", "gov", "edu", "me", "tv", "gg", "xyz",
+        "lan", "local", "localhost", "internal", "home", "arpa", "corp", "test", "svc", "cluster",
         // Code & document extensions
         "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "rb", "php", "java", "kt", "cpp", "hpp", "c", "h", "m", "mm",
         "md", "txt", "rtf", "pdf", "doc", "docx", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss",

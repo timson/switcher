@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Carbon
 import CoreGraphics
 
@@ -24,7 +25,24 @@ public final class GlobalKeyMonitor {
     public var customUndoShortcut: CustomShortcut?
 
     /// Temporarily suspends global hotkey firing while the user is recording a new shortcut in Preferences.
-    public var isRecordingShortcut: Bool = false
+    public var isRecordingShortcut: Bool = false {
+        didSet {
+            if isRecordingShortcut && !oldValue { interruptMonitoring(reason: .shortcut) }
+        }
+    }
+
+    /// Protected apps allow manual layout controls, but never conversion, undo, or text capture.
+    public var isProtectedApp: Bool = false {
+        didSet {
+            if oldValue != isProtectedApp { refreshProtectedContext() }
+        }
+    }
+
+    /// Check current focus before reading Unicode, even if app activation delivery is pending.
+    public var isProtectedAppProvider: (() -> Bool)?
+
+    /// Interrupt pending injection before new physical input or loss of event continuity.
+    public var onPhysicalInput: (() -> Void)?
 
     public var doubleTapIntervalMs: Double = 350 {
         didSet { doubleTapDetector.maxIntervalSeconds = doubleTapIntervalMs / 1000.0 }
@@ -34,8 +52,8 @@ public final class GlobalKeyMonitor {
     /// Manual layout-cycling hotkeys remain responsive.
     public var isPaused: Bool = false {
         didSet {
-            if isPaused {
-                resetBuffer(reason: .paused)
+            if isPaused && !oldValue {
+                interruptMonitoring(reason: .paused)
             }
         }
     }
@@ -68,16 +86,19 @@ public final class GlobalKeyMonitor {
     /// quick-undo / last-word cursor alignment.
     public var onCursorContextInvalidated: ((WordBoundaryReason) -> Void)?
 
-    /// Fired when a focus-changing action occurs (mouse click, Cmd+Space/L/K/F/T shortcut, or first key of a new word)
-    /// so `AppController` can inspect Spotlight/Raycast/Alfred/`AXSearchField` context with zero polling.
-    public var onFocusContextCheckNeeded: ((Bool) -> Void)?
+    /// Fired when a focus-changing action occurs (mouse click or Cmd+Space/L/K/F/T/E shortcut)
+    /// so `AppController` can inspect Spotlight/Raycast/Alfred/`AXSearchField`/URL bar context with zero polling.
+    public var onFocusContextCheckNeeded: ((FocusCheckTrigger) -> Void)?
 
-    /// Fired whenever the in-memory word buffer changes (current word text, keycodes).
+    /// When `true`, keystroke updates materialize `currentWord` / `currentKeyCodes` and invoke `onBufferUpdated`.
+    /// Keep `false` during normal typing so per-keystroke diagnostics allocations are skipped.
+    public var isBufferDiagnosticsActive: Bool = false
+
+    /// Fired whenever the in-memory word buffer changes (current word text, keycodes) while `isBufferDiagnosticsActive` is true.
     public var onBufferUpdated: ((String, [UInt16]) -> Void)?
 
-    /// Fired when a word is committed at a word boundary (Space, Enter, Tab, Punctuation, Escape).
-    /// Return `true` to swallow/consume the boundary keystroke (e.g., so `RetroactiveCorrector`
-    /// can replace the word and replay the boundary keystroke cleanly afterward).
+    /// The callback can consume a boundary. Switcher always passes native boundaries through
+    /// so the host receives the original event and modifiers exactly once.
     public var onWordCommitted: ((CommittedWord, BoundaryKeystroke) -> Bool)?
 
     /// Fired whenever macOS Secure Event Input state transitions (e.g., entering/leaving password fields).
@@ -94,15 +115,29 @@ public final class GlobalKeyMonitor {
         wordBuffer.entries
     }
 
+    /// Snapshot of the current word string and keycodes (used to populate diagnostics when the popover opens).
+    public var currentWordSnapshot: (word: String, keyCodes: [UInt16]) {
+        (wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+    }
+
     nonisolated(unsafe) private var eventTap: CFMachPort?
     nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var globalMouseMonitor: Any?
+    nonisolated(unsafe) private var localMouseMonitor: Any?
     private var wordBuffer = WordBuffer()
+    private var protectedContextActive = false
     private var doubleTapDetector = DoubleTapShiftDetector()
     private var modifierTriggerDetector = ModifierTriggerDetector()
 
     public init() {}
 
     deinit {
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+        }
+        if let localMouseMonitor {
+            NSEvent.removeMonitor(localMouseMonitor)
+        }
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
@@ -112,19 +147,18 @@ public final class GlobalKeyMonitor {
         }
     }
 
-    /// Starts the `CGEventTap` on the main run loop. Requires Accessibility permission.
+    /// Starts the keyboard-only `CGEventTap` on the main run loop and passive AppKit mouse monitors.
+    /// Requires Accessibility permission.
     @discardableResult
     public func start() -> Bool {
         if isRunning {
             return true
         }
 
+        // Only intercept keyboard events in the active `.defaultTap` so macOS mouse clicks never wait on Switcher.
         let eventMask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.rightMouseDown.rawValue) |
-            (1 << CGEventType.otherMouseDown.rawValue)
+            (1 << CGEventType.flagsChanged.rawValue)
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
 
@@ -147,13 +181,15 @@ public final class GlobalKeyMonitor {
 
         self.eventTap = tap
         self.runLoopSource = source
+        installPassiveMouseMonitors()
         self.isRunning = true
         self.lastError = nil
         return true
     }
 
-    /// Stops and tears down the `CGEventTap`.
+    /// Stops and tears down the `CGEventTap` and passive mouse monitors.
     public func stop() {
+        removePassiveMouseMonitors()
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
             self.runLoopSource = nil
@@ -164,9 +200,7 @@ public final class GlobalKeyMonitor {
             self.eventTap = nil
         }
         isRunning = false
-        resetBuffer(reason: .manualReset)
-        doubleTapDetector.reset()
-        modifierTriggerDetector.reset()
+        interruptMonitoring(reason: .navigation)
     }
 
     /// Clears the in-memory word buffer for external boundary events (app switch, layout change, etc.).
@@ -176,20 +210,86 @@ public final class GlobalKeyMonitor {
         }
         let result = wordBuffer.reset(reason: reason)
         if case .discarded = result {
-            onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+            emitBufferUpdateIfNeeded()
         }
+        // Undo and the previous-word snapshot can outlive an empty buffer.
+        onCursorContextInvalidated?(reason)
+    }
+
+    private func interruptMonitoring(reason: WordBoundaryReason) {
+        onPhysicalInput?()
+        doubleTapDetector.reset()
+        modifierTriggerDetector.reset()
+        resetBuffer(reason: reason)
+    }
+
+    private func refreshProtectedContext() {
+        let protected = isProtectedApp || isProtectedAppProvider?() == true
+        guard protected != protectedContextActive else { return }
+        protectedContextActive = protected
+        doubleTapDetector.reset()
+        modifierTriggerDetector.reset()
+        if protected { resetBuffer(reason: .secureInput) }
+    }
+
+    private func emitBufferUpdateIfNeeded() {
+        guard isBufferDiagnosticsActive, let onBufferUpdated else { return }
+        onBufferUpdated(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+    }
+
+    private func installPassiveMouseMonitors() {
+        removePassiveMouseMonitors()
+
+        let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask) { [weak self] _ in
+            guard let self else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.handleMouseDown()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleMouseDown()
+                }
+            }
+        }
+
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseMask) { [weak self] event in
+            // Clicking a menu item should not destroy its undo target. Actual edits
+            // still revalidate the frontmost field and exact text before writing.
+            MainActor.assumeIsolated {
+                if NSApp.isActive { self?.handleMouseDown() }
+                else { self?.onPhysicalInput?() }
+            }
+            return event
+        }
+    }
+
+    private func removePassiveMouseMonitors() {
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+            self.globalMouseMonitor = nil
+        }
+        if let localMouseMonitor {
+            NSEvent.removeMonitor(localMouseMonitor)
+            self.localMouseMonitor = nil
+        }
+    }
+
+    func handleMouseDown() {
+        interruptMonitoring(reason: .mouseClick)
+        onFocusContextCheckNeeded?(.mouseClick)
     }
 
     // MARK: - CGEventTap C Callback
 
-    /// Pure `Sendable` event payload extracted synchronously on the main run loop before entering `@MainActor`.
+    /// Pure `Sendable` event payload extracted synchronously on the main run loop.
     private enum CapturedTapEvent: Sendable {
         case tapDisabled
         case syntheticSelfEvent
-        case mouseDown
         case secureInput
         case flagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags)
-        case keyDown(keyCode: UInt16, modifiers: KeyModifierFlags, isAutoRepeat: Bool, character: String)
+        case keyDown(keyCode: UInt16, modifiers: KeyModifierFlags, isAutoRepeat: Bool, character: String?)
         case other
     }
 
@@ -200,7 +300,7 @@ public final class GlobalKeyMonitor {
 
         // `GlobalKeyMonitor` is `@MainActor`-isolated (hence `Sendable`).
         let monitor = Unmanaged<GlobalKeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-        let captured = extractCapturedEvent(type: type, event: event)
+        let captured = extractCapturedEvent(type: type, event: event, monitor: monitor)
 
         // The tap is installed on `CFRunLoopGetMain()`, so callbacks run synchronously on the main actor.
         let shouldConsume = MainActor.assumeIsolated {
@@ -211,7 +311,8 @@ public final class GlobalKeyMonitor {
 
     nonisolated private static func extractCapturedEvent(
         type: CGEventType,
-        event: CGEvent
+        event: CGEvent,
+        monitor: GlobalKeyMonitor
     ) -> CapturedTapEvent {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             return .tapDisabled
@@ -220,10 +321,6 @@ public final class GlobalKeyMonitor {
         // Ignore synthetic keystrokes generated by `RetroactiveCorrector` to prevent feedback loops.
         if event.getIntegerValueField(.eventSourceUserData) == RetroactiveCorrector.syntheticEventMagicTag {
             return .syntheticSelfEvent
-        }
-
-        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            return .mouseDown
         }
 
         // SECURITY REQUIREMENT: Strictly ignore all keyboard events when Secure Input is active
@@ -242,12 +339,11 @@ public final class GlobalKeyMonitor {
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let modifiers = convertModifiers(event.flags)
             let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            let character = extractUnicodeString(from: event)
-            return .keyDown(
+            return monitor.captureKeyDown(
                 keyCode: keyCode,
                 modifiers: modifiers,
                 isAutoRepeat: isAutoRepeat,
-                character: character
+                character: extractUnicodeString(from: event)
             )
 
         default:
@@ -255,10 +351,29 @@ public final class GlobalKeyMonitor {
         }
     }
 
+    /// CGEvent is not Sendable. Bring only the permission decision across the
+    /// isolation boundary, and never decode text in a protected app.
+    nonisolated private func captureKeyDown(
+        keyCode: UInt16,
+        modifiers: KeyModifierFlags,
+        isAutoRepeat: Bool,
+        character: @autoclosure () -> String
+    ) -> CapturedTapEvent {
+        let capture = MainActor.assumeIsolated {
+            refreshProtectedContext()
+            return !protectedContextActive && !isPaused && !isRecordingShortcut
+        }
+        return .keyDown(
+            keyCode: keyCode, modifiers: modifiers, isAutoRepeat: isAutoRepeat,
+            character: capture ? character() : nil
+        )
+    }
+
     /// - Returns: `true` if the event should be consumed/suppressed; `false` to pass it through.
     private func handleCapturedEvent(_ captured: CapturedTapEvent) -> Bool {
         switch captured {
         case .tapDisabled:
+            interruptMonitoring(reason: .navigation)
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
@@ -267,23 +382,12 @@ public final class GlobalKeyMonitor {
         case .syntheticSelfEvent:
             return false
 
-        case .mouseDown:
-            doubleTapDetector.reset()
-            modifierTriggerDetector.reset()
-            resetBuffer(reason: .mouseClick)
-            onCursorContextInvalidated?(.mouseClick)
-            onFocusContextCheckNeeded?(true)
-            return false
-
         case .secureInput:
             if !isSecureInputActive {
                 isSecureInputActive = true
                 onSecureInputStateChanged?(true)
             }
-            doubleTapDetector.reset()
-            modifierTriggerDetector.reset()
-            resetBuffer(reason: .secureInput)
-            onCursorContextInvalidated?(.secureInput)
+            interruptMonitoring(reason: .secureInput)
             return false
 
         case .flagsChanged(let keyCode, let modifiers):
@@ -293,7 +397,7 @@ public final class GlobalKeyMonitor {
 
         case .keyDown(let keyCode, let modifiers, let isAutoRepeat, let character):
             clearSecureInputFlagIfNeeded()
-            return handleKeyDown(
+            return processKeyDown(
                 keyCode: keyCode,
                 modifiers: modifiers,
                 isAutoRepeat: isAutoRepeat,
@@ -312,7 +416,12 @@ public final class GlobalKeyMonitor {
         }
     }
 
-    private func handleFlagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags) {
+    func handleFlagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags) {
+        refreshProtectedContext()
+        // Releasing the modifiers of a conversion hotkey must not abort that conversion.
+        if let side = ModifierKeySide(keyCode: keyCode), modifiers.contains(side.modifierFlag) {
+            onPhysicalInput?()
+        }
         guard !isRecordingShortcut else { return }
 
         let timestamp = ProcessInfo.processInfo.systemUptime
@@ -348,13 +457,12 @@ public final class GlobalKeyMonitor {
                let expectedChord = cycleHotkey.modifierOnlyChord,
                chord == expectedChord {
                 resetBuffer(reason: .layoutSwitch)
-                onCursorContextInvalidated?(.layoutSwitch)
                 onCycleHotkeyTriggered?()
             }
 
         case .singleModifierTap(let side):
             // Check single-tap Right/Left Option for Convert Last Word.
-            if customConvertShortcut == nil {
+            if !protectedContextActive && customConvertShortcut == nil {
                 if (convertLastWordHotkey == .singleRightOption && side == .rightOption)
                     || (convertLastWordHotkey == .singleLeftOption && side == .leftOption) {
                     _ = onConvertLastWordHotkey?()
@@ -394,13 +502,28 @@ public final class GlobalKeyMonitor {
         }
     }
 
-    /// - Returns: `true` if the event should be consumed/swallowed (e.g., hotkeys or swallowed auto-correct boundary).
-    private func handleKeyDown(
+    /// Processes a physical key without installing a tap. The character is evaluated lazily
+    /// under the same capture policy as a live CGEvent. Returns whether to consume the key.
+    @discardableResult
+    public func handleKeyDown(
+        keyCode: UInt16,
+        modifiers: KeyModifierFlags = [],
+        isAutoRepeat: Bool = false,
+        character: @autoclosure () -> String = ""
+    ) -> Bool {
+        handleCapturedEvent(captureKeyDown(
+            keyCode: keyCode, modifiers: modifiers, isAutoRepeat: isAutoRepeat,
+            character: character()
+        ))
+    }
+
+    private func processKeyDown(
         keyCode: UInt16,
         modifiers: KeyModifierFlags,
         isAutoRepeat: Bool,
-        character: String
+        character: String?
     ) -> Bool {
+        onPhysicalInput?()
         doubleTapDetector.handleNonModifierKeyDown()
         modifierTriggerDetector.handleOtherInput()
 
@@ -415,30 +538,30 @@ public final class GlobalKeyMonitor {
         if matchesCycle {
             if !isAutoRepeat {
                 resetBuffer(reason: .layoutSwitch)
-                onCursorContextInvalidated?(.layoutSwitch)
                 onCycleHotkeyTriggered?()
             }
             return true
         }
 
+        guard !protectedContextActive else { return false }
+
         // 2. Check manual "Convert Last Word" hotkey (custom override takes precedence).
         let matchesConvert = customConvertShortcut?.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
             ?? convertLastWordHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
         if matchesConvert {
-            if !isAutoRepeat {
-                return onConvertLastWordHotkey?() ?? false
-            }
-            return true
+            if isAutoRepeat || onConvertLastWordHotkey?() == true { return true }
+            // Passing through e.g. Cmd+Shift+Z can redo a host edit.
+            resetBuffer(reason: .shortcut)
+            return false
         }
 
         // 3. Check dedicated "Undo Last Auto-Switch" hotkey (custom override takes precedence).
         let matchesUndo = customUndoShortcut?.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
             ?? undoAutoSwitchHotkey.matchesKeyDown(keyCode: keyCode, modifiers: modifiers)
         if matchesUndo {
-            if !isAutoRepeat {
-                return onUndoAutoSwitchHotkey?() ?? false
-            }
-            return true
+            if isAutoRepeat || onUndoAutoSwitchHotkey?() == true { return true }
+            resetBuffer(reason: .shortcut)
+            return false
         }
 
         // 4. Quick-Undo on immediate plain Backspace right after an auto-correction.
@@ -450,7 +573,7 @@ public final class GlobalKeyMonitor {
         }
 
         // When paused, pass events straight through without buffering.
-        guard !isPaused else {
+        guard let character else {
             return false
         }
 
@@ -461,9 +584,9 @@ public final class GlobalKeyMonitor {
             isInsideInlineCode = false
         }
 
-        // Detect shortcuts that commonly open launchers or URL/search bars (Cmd+Space, Cmd+L, Cmd+K, Cmd+F, Cmd+T).
+        // Detect shortcuts that commonly open launchers or URL/search bars (Cmd+Space, Cmd+L, Cmd+K, Cmd+F, Cmd+T, Cmd+E).
         if modifiers.contains(.command) && Self.focusTriggerShortcutKeyCodes.contains(keyCode) && !isAutoRepeat {
-            onFocusContextCheckNeeded?(true)
+            onFocusContextCheckNeeded?(.explicitShortcut)
         }
 
         let activeLang = activeLanguageProvider?()
@@ -478,20 +601,21 @@ public final class GlobalKeyMonitor {
         case .appended:
             onTypingStarted?()
             onCursorContextInvalidated?(.manualReset)
-            onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+            emitBufferUpdateIfNeeded()
             return false
 
         case .deletedLastCharacter:
-            onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+            onCursorContextInvalidated?(.navigation)
+            emitBufferUpdateIfNeeded()
             return false
 
         case .discarded(let reason):
             onCursorContextInvalidated?(reason)
-            onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+            emitBufferUpdateIfNeeded()
             return false
 
         case .committed(let word):
-            onBufferUpdated?(wordBuffer.currentWord, wordBuffer.currentKeyCodes)
+            emitBufferUpdateIfNeeded()
             let boundary = BoundaryKeystroke(
                 keyCode: keyCode,
                 modifiers: modifiers,
@@ -501,15 +625,21 @@ public final class GlobalKeyMonitor {
             return onWordCommitted?(word, boundary) ?? false
 
         case .ignored:
-            if keyCode == WordBuffer.KeyCode.space || keyCode == WordBuffer.KeyCode.returnKey || keyCode == WordBuffer.KeyCode.tab {
-                onCursorContextInvalidated?(.space)
+            // The host may still edit or move the caret. In particular, an extra
+            // separator breaks the single-space assumption of two-word correction.
+            guard !WordBuffer.KeyCode.modifierKeyCodes.contains(keyCode) else { return false }
+            let reason: WordBoundaryReason = modifiers.isDisjoint(with: [.command, .control]) ? .navigation : .shortcut
+            if wordBuffer.isEmpty {
+                onCursorContextInvalidated?(reason)
+            } else {
+                resetBuffer(reason: reason)
             }
             return false
         }
     }
 
-    /// Keycodes for Cmd+Space (49), Cmd+L (37), Cmd+K (40), Cmd+F (3), Cmd+T (17) which open launchers or URL/search fields.
-    private static let focusTriggerShortcutKeyCodes: Set<UInt16> = [49, 37, 40, 3, 17]
+    /// Keycodes for Cmd+Space (49), Cmd+L (37), Cmd+K (40), Cmd+F (3), Cmd+T (17), Cmd+E (14) which open launchers or URL/search fields.
+    private static let focusTriggerShortcutKeyCodes: Set<UInt16> = [49, 37, 40, 3, 17, 14]
 
     nonisolated private static func convertModifiers(_ flags: CGEventFlags) -> KeyModifierFlags {
         var result: KeyModifierFlags = []

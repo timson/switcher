@@ -36,6 +36,145 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// Isolated observable state for the Live Detection Inspector inside the menu bar popover.
+/// While the popover is closed (`isLivePublishingEnabled == false`), updates only touch plain
+/// stored properties so typing emits ZERO SwiftUI `objectWillChange` invalidations.
+@MainActor
+final class DiagnosticsStore: ObservableObject {
+    @Published private(set) var currentWordBuffer: String = ""
+    @Published private(set) var currentKeyCodes: [UInt16] = []
+    @Published private(set) var recentCommittedWords: [CommittedWord] = []
+    @Published private(set) var lastDetectionDecision: DetectionDecision?
+    @Published private(set) var lastAutoSwitchSummary: String?
+    @Published private(set) var autoSwitchCount: Int = 0
+
+    @Published private(set) var decisionTimeMs: Double?
+    @Published private(set) var editTimeMs: Double?
+    private var storedDecisionTimeMs: Double?
+    private var storedEditTimeMs: Double?
+    private var isLivePublishingEnabled = false
+    var collectsHistory = false {
+        didSet { if !collectsHistory { clearAll() } }
+    }
+    private var storedRecentCommittedWords: [CommittedWord] = []
+    private var storedLastDetectionDecision: DetectionDecision?
+    private var storedLastAutoSwitchSummary: String?
+    private var storedAutoSwitchCount: Int = 0
+
+    func setLivePublishingEnabled(
+        _ enabled: Bool,
+        bufferSnapshot: (word: String, keyCodes: [UInt16])? = nil
+    ) {
+        isLivePublishingEnabled = enabled && collectsHistory
+        guard isLivePublishingEnabled else { return }
+        decisionTimeMs = storedDecisionTimeMs
+        editTimeMs = storedEditTimeMs
+
+        if let snapshot = bufferSnapshot {
+            if currentWordBuffer != snapshot.word {
+                currentWordBuffer = snapshot.word
+            }
+            if currentKeyCodes != snapshot.keyCodes {
+                currentKeyCodes = snapshot.keyCodes
+            }
+        }
+        if recentCommittedWords != storedRecentCommittedWords {
+            recentCommittedWords = storedRecentCommittedWords
+        }
+        if lastDetectionDecision != storedLastDetectionDecision {
+            lastDetectionDecision = storedLastDetectionDecision
+        }
+        if lastAutoSwitchSummary != storedLastAutoSwitchSummary {
+            lastAutoSwitchSummary = storedLastAutoSwitchSummary
+        }
+        if autoSwitchCount != storedAutoSwitchCount {
+            autoSwitchCount = storedAutoSwitchCount
+        }
+    }
+
+    func updateBuffer(word: String, keyCodes: [UInt16]) {
+        guard isLivePublishingEnabled else { return }
+        if currentWordBuffer != word {
+            currentWordBuffer = word
+        }
+        if currentKeyCodes != keyCodes {
+            currentKeyCodes = keyCodes
+        }
+    }
+
+    func clearBuffer() {
+        guard isLivePublishingEnabled else { return }
+        if !currentWordBuffer.isEmpty {
+            currentWordBuffer = ""
+        }
+        if !currentKeyCodes.isEmpty {
+            currentKeyCodes = []
+        }
+    }
+
+    func recordCommittedWord(_ word: CommittedWord) {
+        guard collectsHistory else { return }
+        storedRecentCommittedWords.insert(word, at: 0)
+        if storedRecentCommittedWords.count > 8 {
+            storedRecentCommittedWords.removeLast(storedRecentCommittedWords.count - 8)
+        }
+        if isLivePublishingEnabled {
+            recentCommittedWords = storedRecentCommittedWords
+        }
+    }
+
+    func recordEditTime(_ milliseconds: Double) {
+        guard collectsHistory else { return }
+        storedEditTimeMs = milliseconds
+        if isLivePublishingEnabled { editTimeMs = milliseconds }
+    }
+
+    func recordDetectionDecision(_ decision: DetectionDecision, elapsedMs: Double) {
+        guard collectsHistory else { return }
+        storedDecisionTimeMs = elapsedMs
+        storedEditTimeMs = nil
+        if isLivePublishingEnabled {
+            decisionTimeMs = elapsedMs
+            editTimeMs = nil
+        }
+        storedLastDetectionDecision = decision
+        if isLivePublishingEnabled && lastDetectionDecision != decision {
+            lastDetectionDecision = decision
+        }
+    }
+
+    func recordAutoSwitchSummary(_ summary: String?) {
+        guard collectsHistory else { return }
+        storedLastAutoSwitchSummary = summary
+        if isLivePublishingEnabled && lastAutoSwitchSummary != summary {
+            lastAutoSwitchSummary = summary
+        }
+    }
+
+    func incrementAutoSwitchCount() {
+        storedAutoSwitchCount += 1
+        if isLivePublishingEnabled {
+            autoSwitchCount = storedAutoSwitchCount
+        }
+    }
+
+    func clearAll() {
+        storedDecisionTimeMs = nil
+        storedEditTimeMs = nil
+        if decisionTimeMs != nil { decisionTimeMs = nil }
+        if editTimeMs != nil { editTimeMs = nil }
+        storedRecentCommittedWords.removeAll()
+        storedLastDetectionDecision = nil
+        storedLastAutoSwitchSummary = nil
+
+        if !currentWordBuffer.isEmpty { currentWordBuffer = "" }
+        if !currentKeyCodes.isEmpty { currentKeyCodes = [] }
+        if !recentCommittedWords.isEmpty { recentCommittedWords.removeAll() }
+        if lastDetectionDecision != nil { lastDetectionDecision = nil }
+        if lastAutoSwitchSummary != nil { lastAutoSwitchSummary = nil }
+    }
+}
+
 /// Central coordinator bridging `PermissionsManager`, `InputSourceManager`, `GlobalKeyMonitor`,
 /// `AppExclusionManager` (per-app policies & allowed languages), `RetroactiveCorrector`,
 /// `AdaptiveLearningStore`, `TypingContextTracker`, `LanguageDetector`, and `AppSettings`.
@@ -48,18 +187,13 @@ final class AppController: ObservableObject {
     let exclusions: AppExclusionManager
     let corrector: RetroactiveCorrector
     let adaptiveLearner: AdaptiveLearningStore
+    let diagnostics = DiagnosticsStore()
 
     @Published private(set) var currentLanguage: SupportedLanguage?
     @Published private(set) var currentSourceName: String = "Unknown"
     @Published private(set) var isAccessibilityGranted: Bool = false
     @Published private(set) var isMonitoringActive: Bool = false
     @Published private(set) var isSecureInputActive: Bool = false
-    @Published private(set) var currentWordBuffer: String = ""
-    @Published private(set) var currentKeyCodes: [UInt16] = []
-    @Published private(set) var recentCommittedWords: [CommittedWord] = []
-    @Published private(set) var lastDetectionDecision: DetectionDecision?
-    @Published private(set) var lastAutoSwitchSummary: String?
-    @Published private(set) var autoSwitchCount: Int = 0
     @Published private(set) var lastAutoCorrection: LastCorrectionRecord?
     @Published private(set) var frontmostAppName: String?
     @Published private(set) var frontmostBundleID: String?
@@ -72,6 +206,8 @@ final class AppController: ObservableObject {
     @Published private(set) var isCheckingForUpdates: Bool = false
     @Published private(set) var statusError: String?
 
+    private(set) var isMenuBarPopoverVisible: Bool = false
+
     // View-bound inputs (kept here instead of @State for CommandLineTools SwiftUI compatibility).
     @Published var selectedPreferencesTab: PreferencesTab = .general
     @Published var customExclusionBundleID: String = ""
@@ -82,23 +218,32 @@ final class AppController: ObservableObject {
 
     private struct ConvertibleWordState {
         let entries: [KeystrokeEntry]
-        var currentLanguage: SupportedLanguage
-        var currentText: String
+        let currentLanguage: SupportedLanguage
+        let currentText: String
         let trailingBoundary: BoundaryKeystroke?
-        var hasBeenConverted: Bool
+        let hasBeenConverted: Bool
     }
 
     private let languageDetector: LanguageDetector
     private let focusInspector = FocusContextInspector()
+    private let focusInspectionQueue = DispatchQueue(label: "com.switcher.focus-inspector", qos: .userInitiated)
     private let microHUD = MicroHUDController()
     let shortcutRecorder = ShortcutRecorderController()
-    let dotfilesStore = DotfilesConfigStore()
+    let dotfilesStore: DotfilesConfigStore
+    private let dotfilesQueue = DispatchQueue(label: "com.switcher.config", qos: .utility)
+    private var syncRevision: UInt64 = 0
+    private let now: () -> Date
+    private var editAnchor: EditAnchor?
+    private var applyingCorrectionLayout = false
+    private let observeSystem: Bool
     private var cachedMapper: KeycodeLayoutMapper
     private var typingContext = TypingContextTracker()
     private var lastConvertibleWord: ConvertibleWordState?
+    private var recentAutoCorrectionForFeedback: LastCorrectionRecord?
     private var perAppLastLanguage: [String: SupportedLanguage] = [:]
     private var dotfilesSyncTask: Task<Void, Never>?
-    private var focusCheckTask: Task<Void, Never>?
+    private var focusCheckWorkItem: DispatchWorkItem?
+    private var focusCheckGeneration: UInt64 = 0
     private var isApplyingDotfilesImport = false
     private let logger = Logger(subsystem: "com.switcher.app", category: "Switcher")
     private var cancellables: Set<AnyCancellable> = []
@@ -106,15 +251,21 @@ final class AppController: ObservableObject {
     nonisolated(unsafe) private var ipcObservers: [NSObjectProtocol] = []
 
     init(
-        settings: AppSettings = AppSettings(),
+        settings: AppSettings = AppSettings(defaults: DotfilesConfigStore.applicationDefaults),
         permissions: PermissionsManager = PermissionsManager(),
         inputSources: InputSourceManager = InputSourceManager(),
         keyMonitor: GlobalKeyMonitor = GlobalKeyMonitor(),
-        exclusions: AppExclusionManager = AppExclusionManager(),
+        exclusions: AppExclusionManager = AppExclusionManager(defaults: DotfilesConfigStore.applicationDefaults),
         corrector: RetroactiveCorrector = RetroactiveCorrector(),
-        adaptiveLearner: AdaptiveLearningStore = AdaptiveLearningStore(),
-        oracle: any LinguisticOracle = AppleLinguisticOracle.shared
+        adaptiveLearner: AdaptiveLearningStore = AdaptiveLearningStore(defaults: DotfilesConfigStore.applicationDefaults),
+        oracle: any LinguisticOracle = AppleLinguisticOracle.shared,
+        dotfilesStore: DotfilesConfigStore = DotfilesConfigStore(),
+        now: @escaping () -> Date = Date.init,
+        observeSystem: Bool = true
     ) {
+        self.dotfilesStore = dotfilesStore
+        self.now = now
+        self.observeSystem = observeSystem
         self.settings = settings
         self.permissions = permissions
         self.inputSources = inputSources
@@ -132,6 +283,7 @@ final class AppController: ObservableObject {
 
         configureBindings()
         configureMonitorCallbacks()
+        guard observeSystem else { return }
         observeActiveApplicationChanges()
         observeCLINotifications()
         if settings.syncDotfilesConfig && dotfilesStore.exists {
@@ -139,8 +291,13 @@ final class AppController: ObservableObject {
         }
         bootstrapMonitoring()
 
+        // Warm NaturalLanguage embeddings/recognizer off the main thread, and warm NSSpellChecker
+        // strictly on @MainActor (yielding between languages) so AppleSpell never stalls startup.
         Task.detached(priority: .utility) {
             oracle.warmUp()
+        }
+        if let appleOracle = oracle as? AppleLinguisticOracle {
+            appleOracle.warmUpSpellCheckerAsync()
         }
     }
 
@@ -202,18 +359,62 @@ final class AppController: ObservableObject {
 
     var isPaused: Bool {
         get { settings.isPaused }
-        set {
-            settings.isPaused = newValue
-            keyMonitor.isPaused = newValue
-            if newValue {
-                currentWordBuffer = ""
-                currentKeyCodes = []
-                lastAutoCorrection = nil
-                lastConvertibleWord = nil
-                typingContext.clear()
-            }
-            objectWillChange.send()
+        set { settings.isPaused = newValue }
+    }
+
+    func setMenuBarPopoverVisible(_ visible: Bool) {
+        guard isMenuBarPopoverVisible != visible else { return }
+        isMenuBarPopoverVisible = visible
+        updateBufferDiagnosticsActiveState()
+    }
+
+    private func updateBufferDiagnosticsActiveState(enabled: Bool? = nil) {
+        let enabled = enabled ?? settings.showBufferDiagnostics
+        if diagnostics.collectsHistory != enabled {
+            // Do not display or commit a partial word typed before the inspector was enabled.
+            keyMonitor.resetBuffer(reason: .manualReset)
+            diagnostics.collectsHistory = enabled
         }
+        let active = isMenuBarPopoverVisible && enabled
+        keyMonitor.isBufferDiagnosticsActive = active
+        diagnostics.setLivePublishingEnabled(active, bufferSnapshot: active ? keyMonitor.currentWordSnapshot : nil)
+    }
+
+    private func setStatusError(_ error: String?) {
+        if statusError != error {
+            statusError = error
+        }
+    }
+
+    private func clearLastAutoCorrectionIfNeeded() {
+        if lastAutoCorrection != nil {
+            lastAutoCorrection = nil
+        }
+    }
+
+    private func truncatedHUDToken(_ text: String, maxLength: Int = 14) -> String {
+        guard text.count > maxLength else { return text }
+        return String(text.prefix(maxLength - 1)) + "…"
+    }
+
+    /// Implicit "fight-back" learning: if the user manually switches back to the original language
+    /// within 5 seconds of an automatic switch, treat it as a false-positive undo so Switcher learns.
+    private func recordFightBackUndoIfApplicable(switchingTo targetLanguage: SupportedLanguage) {
+        guard let record = lastAutoCorrection ?? recentAutoCorrectionForFeedback,
+              record.wasAutomatic,
+              record.originalLanguage == targetLanguage,
+              now().timeIntervalSince(record.timestamp) <= 5.0 else {
+            return
+        }
+        recentAutoCorrectionForFeedback = nil
+        let isSingleWord = !record.originalText.contains(" ")
+        adaptiveLearner.recordUndo(
+            for: isSingleWord ? record.originalText : "",
+            originalLanguage: isSingleWord ? record.originalLanguage : nil,
+            falseTargetLanguage: isSingleWord ? record.targetLanguage : nil,
+            falseProjectedWord: isSingleWord ? record.convertedText : nil,
+            appBundleID: frontmostBundleID
+        )
     }
 
     // MARK: - User Actions
@@ -222,15 +423,16 @@ final class AppController: ObservableObject {
         let preferred = settings.preferredSourceID(for: language)
         let success = inputSources.selectLanguage(language, preferredSourceID: preferred)
         if success {
-            statusError = nil
+            setStatusError(nil)
+            recordFightBackUndoIfApplicable(switchingTo: language)
             keyMonitor.resetBuffer(reason: .layoutSwitch)
-            lastAutoCorrection = nil
+            clearLastAutoCorrectionIfNeeded()
             lastConvertibleWord = nil
             typingContext.clear()
             recordLanguageForCurrentApp(language)
             logger.info("Switched layout to \(language.badge, privacy: .public)")
         } else {
-            statusError = inputSources.lastSwitchError
+            setStatusError(inputSources.lastSwitchError)
         }
     }
 
@@ -241,15 +443,16 @@ final class AppController: ObservableObject {
             allowedLanguages: pool,
             preferredSourceIDs: settings.preferredSourceIDs
         ) {
-            statusError = nil
-            lastAutoCorrection = nil
+            setStatusError(nil)
+            recordFightBackUndoIfApplicable(switchingTo: next)
+            clearLastAutoCorrectionIfNeeded()
             lastConvertibleWord = nil
             typingContext.clear()
             recordLanguageForCurrentApp(next)
             showHUDIfEnabled(from: previous, to: next)
             logger.info("Cycled layout to \(next.badge, privacy: .public)")
         } else {
-            statusError = inputSources.lastSwitchError
+            setStatusError(inputSources.lastSwitchError)
         }
     }
 
@@ -296,7 +499,7 @@ final class AppController: ObservableObject {
             )
         }
         syncFrontmostAppState()
-        if mode.forcesEnglishOnFocus && inputSources.currentLanguage != .english {
+        if !settings.isPaused && mode.forcesEnglishOnFocus && inputSources.currentLanguage != .english {
             selectLanguage(.english)
         }
     }
@@ -327,11 +530,8 @@ final class AppController: ObservableObject {
     }
 
     func permanentlyIgnoreLastAutoCorrectedWord() {
-        guard let record = lastAutoCorrection else { return }
-        let word = record.originalText
-        adaptiveLearner.addPermanentIgnoredWord(word)
-        _ = undoLastAutoSwitch(viaImmediateBackspace: false)
-        lastAutoSwitchSummary = "Always ignore: \(word)"
+        guard lastAutoCorrection != nil else { return }
+        _ = undoLastAutoSwitch(viaImmediateBackspace: false, permanentlyIgnore: true)
     }
 
     func addAlwaysConvertTargetWord() {
@@ -345,7 +545,7 @@ final class AppController: ObservableObject {
         )
         if added > 0 {
             customAlwaysConvertWord = ""
-            lastAutoSwitchSummary = "Always convert → \(target) (\(customAlwaysConvertLanguage.badge))"
+            diagnostics.recordAutoSwitchSummary("Always convert → \(target) (\(customAlwaysConvertLanguage.badge))")
         }
     }
 
@@ -384,9 +584,10 @@ final class AppController: ObservableObject {
         guard previous != target else { return }
         let preferred = settings.preferredSourceID(for: target)
         if inputSources.selectLanguage(target, preferredSourceID: preferred) {
-            statusError = nil
+            setStatusError(nil)
+            recordFightBackUndoIfApplicable(switchingTo: target)
             keyMonitor.resetBuffer(reason: .layoutSwitch)
-            lastAutoCorrection = nil
+            clearLastAutoCorrectionIfNeeded()
             lastConvertibleWord = nil
             typingContext.clear()
             recordLanguageForCurrentApp(target)
@@ -414,24 +615,22 @@ final class AppController: ObservableObject {
     func refreshInputSources() {
         inputSources.refresh()
         rebuildKeycodeMapper()
-        statusError = inputSources.lastSwitchError
+        setStatusError(inputSources.lastSwitchError)
     }
 
     func clearDiagnostics() {
+        corrector.cancel()
         keyMonitor.resetBuffer(reason: .manualReset)
-        currentWordBuffer = ""
-        currentKeyCodes = []
-        recentCommittedWords.removeAll()
-        lastDetectionDecision = nil
-        lastAutoSwitchSummary = nil
-        lastAutoCorrection = nil
+        diagnostics.clearAll()
+        clearLastAutoCorrectionIfNeeded()
+        recentAutoCorrectionForFeedback = nil
         lastConvertibleWord = nil
         typingContext.clear()
     }
 
     func restartMonitoring() {
         keyMonitor.stop()
-        isMonitoringActive = false
+        if isMonitoringActive { isMonitoringActive = false }
         if permissions.refreshStatus() {
             startMonitoringIfPossible()
         }
@@ -447,12 +646,14 @@ final class AppController: ObservableObject {
             adaptiveLearner: adaptiveLearner
         )
         do {
-            try dotfilesStore.write(snapshot)
-            dotfilesStatusMessage = "Exported to \(dotfilesStore.configURL.path)"
-            statusError = nil
+            cancelPendingExport()
+            try dotfilesQueue.sync { try dotfilesStore.write(snapshot) }
+            let msg = "Exported to \(dotfilesStore.configURL.path)"
+            if dotfilesStatusMessage != msg { dotfilesStatusMessage = msg }
+            setStatusError(nil)
             return true
         } catch {
-            statusError = "Failed to export dotfiles config: \(error.localizedDescription)"
+            setStatusError("Failed to export dotfiles config: \(error.localizedDescription)")
             return false
         }
     }
@@ -460,56 +661,155 @@ final class AppController: ObservableObject {
     @discardableResult
     func importDotfilesConfig() -> Bool {
         guard dotfilesStore.exists else {
-            dotfilesStatusMessage = "No config file found at \(dotfilesStore.configURL.path)"
+            let msg = "No config file found at \(dotfilesStore.configURL.path)"
+            if dotfilesStatusMessage != msg { dotfilesStatusMessage = msg }
             return false
         }
-        isApplyingDotfilesImport = true
-        defer { isApplyingDotfilesImport = false }
         do {
-            let loaded = try dotfilesStore.read()
-            DotfilesConfigStore.apply(
-                loaded,
-                to: settings,
-                exclusions: exclusions,
-                adaptiveLearner: adaptiveLearner
-            )
-            rebuildKeycodeMapper()
-            syncFrontmostAppState()
+            cancelPendingExport()
+            let loaded = try dotfilesQueue.sync { try dotfilesStore.read() }
+            applyImportedConfig(loaded)
             dotfilesStatusMessage = "Imported from \(dotfilesStore.configURL.path)"
-            statusError = nil
+            setStatusError(nil)
             return true
         } catch {
-            statusError = "Failed to import dotfiles config: \(error.localizedDescription)"
+            setStatusError("Failed to import dotfiles config: \(error.localizedDescription)")
             return false
         }
     }
 
-    private func scheduleDotfilesAutoSync() {
-        guard settings.syncDotfilesConfig, !isApplyingDotfilesImport else { return }
+    private func applyImportedConfig(_ config: SwitcherDotfilesConfig) {
+        isApplyingDotfilesImport = true
+        defer { isApplyingDotfilesImport = false }
+        clearDiagnostics()
+        DotfilesConfigStore.apply(config, to: settings, exclusions: exclusions, adaptiveLearner: adaptiveLearner)
+        rebuildKeycodeMapper()
+        syncFrontmostAppState()
+    }
+
+    func importCLIConfig(revision: String, defaults: UserDefaults = DotfilesConfigStore.applicationDefaults) {
+        do {
+            guard let config = try DotfilesConfigStore.pendingCLIImport(revision: revision, defaults: defaults) else { return }
+            cancelPendingExport()
+            applyImportedConfig(config)
+            if settings.syncDotfilesConfig {
+                try dotfilesQueue.sync { try dotfilesStore.write(config) }
+            }
+            dotfilesStatusMessage = "Applied configuration from CLI"
+            setStatusError(nil)
+        } catch {
+            setStatusError("Could not apply or sync the CLI import: \(error.localizedDescription)")
+        }
+    }
+
+    private func cancelPendingExport() {
+        syncRevision &+= 1
         dotfilesSyncTask?.cancel()
+        dotfilesSyncTask = nil
+    }
+
+    private func scheduleDotfilesAutoSync() {
+        guard !isApplyingDotfilesImport else { return }
+        cancelPendingExport()
+        let revision = syncRevision
         dotfilesSyncTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard self?.settings.syncDotfilesConfig == true else { return }
+            try? await Task.sleep(for: .milliseconds(500))
             guard let self, !Task.isCancelled, self.settings.syncDotfilesConfig else { return }
-            _ = self.exportDotfilesConfig()
+            let snapshot = DotfilesConfigStore.capture(
+                settings: self.settings, exclusions: self.exclusions, adaptiveLearner: self.adaptiveLearner
+            )
+            let store = self.dotfilesStore
+            self.dotfilesQueue.async { [weak self] in
+                let result = Result { try store.write(snapshot) }
+                Task { @MainActor [weak self] in
+                    guard let self, self.syncRevision == revision else { return }
+                    switch result {
+                    case .success:
+                        self.dotfilesStatusMessage = "Exported to \(store.configURL.path)"
+                    case .failure(let error):
+                        self.setStatusError("Failed to export dotfiles config: \(error.localizedDescription)")
+                    }
+                }
+            }
         }
     }
 
     // MARK: - Manual Convert Last Word / Highlighted Selection & Adaptive Quick Undo
 
+    /// Centralize edit outcome handling for both manual and automatic conversions.
+    @discardableResult
+    private func performEdit(
+        from original: String,
+        to replacement: String,
+        language: SupportedLanguage?,
+        selection: Bool = false,
+        anchor: EditAnchor? = nil,
+        boundary: BoundaryKeystroke? = nil,
+        success: @escaping (AppController) -> Void
+    ) -> Bool {
+        guard !isProtectedContext, !corrector.isInjecting else { return false }
+        let started = ProcessInfo.processInfo.systemUptime
+        let preferred = language.flatMap { settings.preferredSourceID(for: $0) }
+        return corrector.replaceText(
+            expectedText: original, replacementText: replacement, selection: selection,
+            anchor: anchor, nativeBoundary: boundary, method: settings.textInjectionMethod,
+            switchLayout: { [weak self] in
+                guard let self, !self.isProtectedContext else { return false }
+                guard let language else { return true }
+                self.applyingCorrectionLayout = true
+                defer { self.applyingCorrectionLayout = false }
+                return self.inputSources.selectLanguage(language, preferredSourceID: preferred)
+            }
+        ) { [weak self] result in
+            guard let self else { return }
+            self.clearLastAutoCorrectionIfNeeded()
+            self.lastConvertibleWord = nil
+            self.editAnchor = nil
+            self.typingContext.clear()
+            switch result {
+            case .completed(let anchor):
+                guard !self.isProtectedContext else { return }
+                self.setStatusError(nil)
+                if boundary == nil || boundary?.literalSuffix != nil { self.editAnchor = anchor }
+                self.diagnostics.recordEditTime((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                success(self)
+            case .cancelled:
+                break
+            case .failed(let error):
+                self.setStatusError(error)
+            }
+        }
+    }
+
     @discardableResult
     func convertLastWord() -> Bool {
-        guard !corrector.isInjecting else { return false }
+        guard !isProtectedContext, !corrector.isInjecting else { return false }
 
         let candidates = effectiveCycleLanguagesForFrontmostApp
         guard candidates.count >= 2 else { return false }
 
+        // Primary EN <-> RU auto-switch pair gets priority on 1st manual convert press so users don't
+        // unintentionally jump into a 3rd layout (e.g., HE); repeated presses cycle through all `candidates`.
+        let autoPair = exclusions.effectiveAutoSwitchLanguages(
+            globalAutoSwitch: settings.autoSwitchLanguages,
+            installed: inputSources.installedSupportedLanguages
+        )
+        func primaryManualPool(for sourceLang: SupportedLanguage) -> [SupportedLanguage] {
+            if autoPair.count >= 2 && autoPair.contains(sourceLang) {
+                return autoPair
+            }
+            return candidates
+        }
+
         // Case 0: Highlighted text selection (multi-word sentence conversion via AXSelectedText).
-        if let selectedText = corrector.readSelectedTextViaAccessibility(),
-           selectedText.count >= 2, selectedText.count <= 600 {
+        if let selected = corrector.readSelection(), (2...600).contains(selected.text.count) {
+            let selectedText = selected.text
             let sourceLang = inferScriptLanguage(of: selectedText, candidates: candidates)
                 ?? inputSources.currentLanguage
                 ?? candidates[0]
-            guard let targetLang = SupportedLanguage.nextLanguage(after: sourceLang, in: candidates),
+            let selectionPool = primaryManualPool(for: sourceLang)
+            guard let targetLang = SupportedLanguage.nextLanguage(after: sourceLang, in: selectionPool),
                   targetLang != sourceLang else {
                 return false
             }
@@ -517,174 +817,100 @@ final class AppController: ObservableObject {
             let converted = cachedMapper.convertText(selectedText, from: sourceLang, to: targetLang)
             guard converted != selectedText else { return false }
 
-            let preferredID = settings.preferredSourceID(for: targetLang)
-            corrector.replaceSelection(
-                with: converted,
-                targetLanguage: targetLang,
-                preferredSourceID: preferredID,
-                method: settings.textInjectionMethod,
-                inputSources: inputSources
-            )
             keyMonitor.resetBuffer(reason: .manualReset)
-            lastConvertibleWord = nil
-            lastAutoCorrection = nil
-            recordLanguageForCurrentApp(targetLang)
-            showHUDIfEnabled(from: sourceLang, to: targetLang, subtitle: "Selection")
-            lastAutoSwitchSummary = "Selection \(sourceLang.badge) → \(targetLang.badge) (\(selectedText.count) chars)"
-            logger.info("Converted selection \(sourceLang.badge, privacy: .public) -> \(targetLang.badge, privacy: .public)")
-            return true
-        }
-
-        // Case 1: User is mid-word (buffer has active keystrokes).
-        let bufferedEntries = keyMonitor.currentBufferedEntries
-        if !bufferedEntries.isEmpty {
-            let activeLang = inputSources.currentLanguage ?? candidates[0]
-            guard let targetLang = languageDetector.suggestManualTargetLanguage(
-                entries: bufferedEntries,
-                currentLanguage: activeLang,
-                candidateLanguages: candidates,
-                mapper: cachedMapper
-            ) else {
-                return false
+            return performEdit(
+                from: selectedText, to: converted, language: targetLang, selection: true, anchor: selected.anchor
+            ) { app in
+                app.recentAutoCorrectionForFeedback = nil
+                app.recordLanguageForCurrentApp(targetLang)
+                app.showHUDIfEnabled(from: sourceLang, to: targetLang, subtitle: "Selection")
+                app.diagnostics.recordAutoSwitchSummary("Selection \(sourceLang.badge) → \(targetLang.badge) (\(selectedText.count) chars)")
             }
+        }
 
-            let originalText = bufferedEntries.map(\.character).joined()
-            let convertedText = cachedMapper.project(bufferedEntries, to: targetLang)
+        let entries = keyMonitor.currentBufferedEntries
+        let item: ConvertibleWordState
+        if !entries.isEmpty {
+            item = ConvertibleWordState(
+                entries: entries, currentLanguage: inputSources.currentLanguage ?? candidates[0],
+                currentText: entries.map(\.character).joined(), trailingBoundary: nil, hasBeenConverted: false
+            )
             keyMonitor.resetBuffer(reason: .manualReset)
-            currentWordBuffer = ""
-            currentKeyCodes = []
-
-            let preferredID = settings.preferredSourceID(for: targetLang)
-            corrector.replaceText(
-                deleteCount: originalText.count,
-                replacementText: convertedText,
-                targetLanguage: targetLang,
-                preferredSourceID: preferredID,
-                replayBoundary: nil,
-                method: settings.textInjectionMethod,
-                inputSources: inputSources
-            )
-
-            let learned = adaptiveLearner.recordManualConversion(from: originalText, to: targetLang)
-            recordLanguageForCurrentApp(targetLang)
-            showHUDIfEnabled(from: activeLang, to: targetLang, subtitle: "Convert")
-            lastConvertibleWord = ConvertibleWordState(
-                entries: bufferedEntries,
-                currentLanguage: targetLang,
-                currentText: convertedText,
-                trailingBoundary: nil,
-                hasBeenConverted: true
-            )
-            lastAutoCorrection = nil
-            lastAutoSwitchSummary = learned
-                ? "Learned \(activeLang.badge) → \(targetLang.badge): \(originalText) → \(convertedText)"
-                : "Manual \(activeLang.badge) → \(targetLang.badge): \(originalText) → \(convertedText)"
-            logger.info("Manual mid-word convert \(activeLang.badge, privacy: .public) -> \(targetLang.badge, privacy: .public)")
-            return true
-        }
-
-        // Case 2: Immediately after a word boundary or cycling a previous manual conversion.
-        guard var item = lastConvertibleWord else {
-            return false
-        }
-
-        let targetLang: SupportedLanguage?
-        if !item.hasBeenConverted {
-            targetLang = languageDetector.suggestManualTargetLanguage(
-                entries: item.entries,
-                currentLanguage: item.currentLanguage,
-                candidateLanguages: candidates,
-                mapper: cachedMapper
-            )
+        } else if let lastConvertibleWord {
+            item = lastConvertibleWord
         } else {
-            targetLang = SupportedLanguage.nextLanguage(after: item.currentLanguage, in: candidates)
-        }
-
-        guard let target = targetLang, target != item.currentLanguage else {
             return false
         }
 
-        let deleteCount = item.currentText.count + (item.trailingBoundary?.insertedCharacterCount ?? 0)
-        let convertedText = cachedMapper.project(item.entries, to: target)
-        let previousText = item.currentText
-        let previousLang = item.currentLanguage
-        let preferredID = settings.preferredSourceID(for: target)
-
-        corrector.replaceText(
-            deleteCount: deleteCount,
-            replacementText: convertedText,
-            targetLanguage: target,
-            preferredSourceID: preferredID,
-            replayBoundary: item.trailingBoundary,
-            method: settings.textInjectionMethod,
-            inputSources: inputSources
-        )
-
-        var learned = false
-        if !item.hasBeenConverted {
-            learned = adaptiveLearner.recordManualConversion(from: previousText, to: target)
+        let targetLanguage = item.hasBeenConverted
+            ? SupportedLanguage.nextLanguage(after: item.currentLanguage, in: candidates)
+            : languageDetector.suggestManualTargetLanguage(
+                entries: item.entries, currentLanguage: item.currentLanguage,
+                candidateLanguages: primaryManualPool(for: item.currentLanguage), mapper: cachedMapper
+            )
+        guard let target = targetLanguage, target != item.currentLanguage else { return false }
+        let converted = cachedMapper.project(item.entries, to: target)
+        let suffix = item.trailingBoundary?.literalSuffix ?? ""
+        return performEdit(
+            from: item.currentText + suffix, to: converted + suffix, language: target, anchor: editAnchor
+        ) { app in
+            app.recordFightBackUndoIfApplicable(switchingTo: target)
+            let learned = !item.hasBeenConverted && app.adaptiveLearner.recordManualConversion(
+                from: item.currentText, to: target, convertedWord: converted
+            )
+            app.recordLanguageForCurrentApp(target)
+            let subtitle = "\(app.truncatedHUDToken(item.currentText)) → \(app.truncatedHUDToken(converted))"
+            app.showHUDIfEnabled(from: item.currentLanguage, to: target, subtitle: subtitle)
+            app.lastConvertibleWord = ConvertibleWordState(
+                entries: item.entries, currentLanguage: target, currentText: converted,
+                trailingBoundary: item.trailingBoundary, hasBeenConverted: true
+            )
+            app.diagnostics.recordAutoSwitchSummary(
+                "\(learned ? "Learned" : "Manual") \(item.currentLanguage.badge) → \(target.badge): \(item.currentText) → \(converted)"
+            )
         }
-        recordLanguageForCurrentApp(target)
-        showHUDIfEnabled(from: previousLang, to: target, subtitle: "Convert")
-
-        item.currentLanguage = target
-        item.currentText = convertedText
-        item.hasBeenConverted = true
-        lastConvertibleWord = item
-        lastAutoCorrection = nil
-        lastAutoSwitchSummary = learned
-            ? "Learned \(previousLang.badge) → \(target.badge): \(previousText) → \(convertedText)"
-            : "Manual \(previousLang.badge) → \(target.badge): \(previousText) → \(convertedText)"
-        logger.info("Manual convert \(previousLang.badge, privacy: .public) -> \(target.badge, privacy: .public)")
-        return true
     }
 
     @discardableResult
-    func undoLastAutoSwitch(viaImmediateBackspace: Bool = false) -> Bool {
-        guard !corrector.isInjecting, let record = lastAutoCorrection else {
-            return false
-        }
-
+    func undoLastAutoSwitch(viaImmediateBackspace: Bool = false, permanentlyIgnore: Bool = false) -> Bool {
+        guard !isProtectedContext, !corrector.isInjecting, let record = lastAutoCorrection,
+              let anchor = editAnchor, let suffix = record.trailingBoundary?.literalSuffix else { return false }
         if viaImmediateBackspace {
             guard settings.isQuickBackspaceUndoEnabled else { return false }
-            guard record.trailingBoundary?.reason != .newline else { return false }
-            guard Date().timeIntervalSince(record.timestamp) <= 4.0 else {
-                lastAutoCorrection = nil
+            guard (0...4).contains(now().timeIntervalSince(record.timestamp)) else {
+                clearLastAutoCorrectionIfNeeded()
                 return false
             }
         }
-
-        let deleteCount = record.replaceableCharacterCount
-        let preferredID = settings.preferredSourceID(for: record.originalLanguage)
-
-        corrector.replaceText(
-            deleteCount: deleteCount,
-            replacementText: record.originalText,
-            targetLanguage: record.originalLanguage,
-            preferredSourceID: preferredID,
-            replayBoundary: record.trailingBoundary,
-            method: settings.textInjectionMethod,
-            inputSources: inputSources
-        )
-
-        let promotedToPermanent = adaptiveLearner.recordUndo(for: record.originalText)
-        recordLanguageForCurrentApp(record.originalLanguage)
-        showHUDIfEnabled(from: record.targetLanguage, to: record.originalLanguage, subtitle: "Undo")
-        typingContext.clear()
-
-        lastAutoCorrection = nil
-        lastConvertibleWord = ConvertibleWordState(
-            entries: record.originalEntries,
-            currentLanguage: record.originalLanguage,
-            currentText: record.originalText,
-            trailingBoundary: record.trailingBoundary,
-            hasBeenConverted: false
-        )
-        lastAutoSwitchSummary = promotedToPermanent
-            ? "Learned never-switch: \(record.originalText)"
-            : "Undone → restored \(record.originalLanguage.badge): \(record.originalText)"
-        logger.info("Undid auto-switch back to \(record.originalLanguage.badge, privacy: .public)")
-        return true
+        return performEdit(
+            from: record.convertedText + suffix, to: record.originalText + suffix,
+            language: record.originalLanguage, anchor: anchor
+        ) { app in
+            let single = !record.originalText.contains(" ")
+            let promoted = app.adaptiveLearner.recordUndo(
+                for: single ? record.originalText : "",
+                originalLanguage: single ? record.originalLanguage : nil,
+                falseTargetLanguage: single ? record.targetLanguage : nil,
+                falseProjectedWord: single ? record.convertedText : nil,
+                appBundleID: app.frontmostBundleID
+            )
+            if permanentlyIgnore { app.adaptiveLearner.addPermanentIgnoredWord(record.originalText) }
+            app.recordLanguageForCurrentApp(record.originalLanguage)
+            app.showHUDIfEnabled(
+                from: record.targetLanguage, to: record.originalLanguage,
+                subtitle: "Undo → \(app.truncatedHUDToken(record.originalText))"
+            )
+            app.recentAutoCorrectionForFeedback = nil
+            app.lastConvertibleWord = ConvertibleWordState(
+                entries: record.originalEntries, currentLanguage: record.originalLanguage,
+                currentText: record.originalText, trailingBoundary: record.trailingBoundary, hasBeenConverted: false
+            )
+            app.diagnostics.recordAutoSwitchSummary(
+                promoted || permanentlyIgnore
+                    ? "Learned never-switch: \(record.originalText)"
+                    : "Restored \(record.originalLanguage.badge): \(record.originalText)"
+            )
+        }
     }
 
     // MARK: - Private Setup
@@ -802,31 +1028,55 @@ final class AppController: ObservableObject {
 
         settings.$isPaused
             .sink { [weak self] paused in
-                self?.keyMonitor.isPaused = paused
+                guard let self else { return }
+                self.keyMonitor.isPaused = paused
                 if paused {
-                    self?.currentWordBuffer = ""
-                    self?.currentKeyCodes = []
-                    self?.lastAutoCorrection = nil
-                    self?.lastConvertibleWord = nil
-                    self?.typingContext.clear()
+                    self.cancelFocusChecks()
+                    self.corrector.cancel()
+                    self.diagnostics.clearAll()
+                    self.clearLastAutoCorrectionIfNeeded()
+                    self.recentAutoCorrectionForFeedback = nil
+                    self.lastConvertibleWord = nil
+                    self.typingContext.clear()
                 }
             }
             .store(in: &cancellables)
 
+        settings.$showBufferDiagnostics
+            .sink { [weak self] enabled in
+                self?.updateBufferDiagnosticsActiveState(enabled: enabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$autoEnglishInLaunchersAndSearch
+            .sink { [weak self] enabled in
+                if !enabled { self?.cancelFocusChecks() }
+            }
+            .store(in: &cancellables)
+
         settings.$preferredSourceIDs
-            .sink { [weak self] _ in
-                self?.rebuildKeycodeMapper()
+            .combineLatest(inputSources.$sourcesByLanguage)
+            .sink { [weak self] ids, sources in
+                guard let self else { return }
+                self.cachedMapper = self.inputSources.makeKeycodeMapper(preferredSourceIDs: ids, sources: sources)
+                self.objectWillChange.send()
             }
             .store(in: &cancellables)
 
         permissions.$isAccessibilityGranted
             .sink { [weak self] granted in
-                self?.isAccessibilityGranted = granted
+                guard let self else { return }
+                if self.isAccessibilityGranted != granted {
+                    self.isAccessibilityGranted = granted
+                }
+                guard self.observeSystem else { return }
                 if granted {
-                    self?.startMonitoringIfPossible()
+                    self.startMonitoringIfPossible()
                 } else {
-                    self?.keyMonitor.stop()
-                    self?.isMonitoringActive = false
+                    self.keyMonitor.stop()
+                    if self.isMonitoringActive {
+                        self.isMonitoringActive = false
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -837,28 +1087,28 @@ final class AppController: ObservableObject {
 
         inputSources.$currentLanguage
             .sink { [weak self] lang in
-                self?.currentLanguage = lang
+                guard let self else { return }
+                if self.currentLanguage != lang {
+                    self.currentLanguage = lang
+                }
                 if let lang {
-                    self?.recordLanguageForCurrentApp(lang)
+                    self.recordLanguageForCurrentApp(lang)
                 }
             }
             .store(in: &cancellables)
 
         inputSources.$currentSource
             .sink { [weak self] source in
-                self?.currentSourceName = source?.localizedName ?? "Unknown"
-            }
-            .store(in: &cancellables)
-
-        inputSources.$sourcesByLanguage
-            .sink { [weak self] _ in
-                self?.rebuildKeycodeMapper()
-                self?.objectWillChange.send()
+                guard let self else { return }
+                let name = source?.localizedName ?? "Unknown"
+                if self.currentSourceName != name {
+                    self.currentSourceName = name
+                }
             }
             .store(in: &cancellables)
 
         inputSources.onLayoutDidChange = { [weak self] _ in
-            guard let self, !self.corrector.isInjecting else { return }
+            guard let self, !self.applyingCorrectionLayout else { return }
             self.keyMonitor.resetBuffer(reason: .layoutSwitch)
             self.typingContext.clear()
         }
@@ -874,7 +1124,16 @@ final class AppController: ObservableObject {
         keyMonitor.customUndoShortcut = settings.customUndoShortcut
         keyMonitor.doubleTapIntervalMs = settings.doubleTapIntervalMs
         keyMonitor.isPaused = settings.isPaused
+        updateBufferDiagnosticsActiveState()
 
+        keyMonitor.onPhysicalInput = { [weak self] in self?.corrector.cancel() }
+        if observeSystem {
+            keyMonitor.isProtectedAppProvider = {
+                AppExclusionManager.isProtectedPasswordManager(
+                    bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                )
+            }
+        }
         keyMonitor.activeLanguageProvider = { [weak self] in
             self?.inputSources.currentLanguage
         }
@@ -905,44 +1164,46 @@ final class AppController: ObservableObject {
 
         keyMonitor.onCursorContextInvalidated = { [weak self] reason in
             guard let self else { return }
-            self.lastAutoCorrection = nil
-            switch reason {
-            case .mouseClick, .navigation, .shortcut, .appSwitch, .secureInput, .layoutSwitch, .space:
-                self.lastConvertibleWord = nil
-                if reason != .space {
-                    self.typingContext.clear()
-                }
-            default:
-                break
+            self.clearLastAutoCorrectionIfNeeded()
+            self.lastConvertibleWord = nil
+            self.editAnchor = nil
+            if reason != .manualReset {
+                self.typingContext.clear()
+                self.corrector.cancel()
+            }
+            if reason == .secureInput || reason == .paused || reason == .appSwitch {
+                self.recentAutoCorrectionForFeedback = nil
+                self.cancelFocusChecks()
+                self.diagnostics.clearAll()
+                self.microHUD.dismissImmediately()
             }
         }
 
-        keyMonitor.onFocusContextCheckNeeded = { [weak self] delayed in
-            self?.scheduleFocusedContextInspection(delayed: delayed)
+        keyMonitor.onFocusContextCheckNeeded = { [weak self] trigger in
+            self?.scheduleFocusedContextInspection(trigger: trigger)
         }
 
         keyMonitor.onBufferUpdated = { [weak self] word, keyCodes in
-            guard let self, self.settings.showBufferDiagnostics else { return }
-            self.currentWordBuffer = word
-            self.currentKeyCodes = keyCodes
+            guard let self, self.isMenuBarPopoverVisible && self.settings.showBufferDiagnostics else { return }
+            self.diagnostics.updateBuffer(word: word, keyCodes: keyCodes)
         }
 
         keyMonitor.onWordCommitted = { [weak self] committed, boundary in
             guard let self else { return false }
-            self.recentCommittedWords.insert(committed, at: 0)
-            if self.recentCommittedWords.count > 8 {
-                self.recentCommittedWords.removeLast(self.recentCommittedWords.count - 8)
-            }
+            guard !self.isProtectedContext else { return false }
+            self.diagnostics.recordCommittedWord(committed)
             return self.evaluateAndAutoCorrectIfNeeded(committedWord: committed, boundary: boundary)
         }
 
         keyMonitor.onSecureInputStateChanged = { [weak self] active in
             guard let self else { return }
-            self.isSecureInputActive = active
+            if self.isSecureInputActive != active {
+                self.isSecureInputActive = active
+            }
             if active {
-                self.currentWordBuffer = ""
-                self.currentKeyCodes = []
-                self.lastAutoCorrection = nil
+                self.diagnostics.clearAll()
+                self.clearLastAutoCorrectionIfNeeded()
+                self.recentAutoCorrectionForFeedback = nil
                 self.lastConvertibleWord = nil
                 self.typingContext.clear()
             }
@@ -958,56 +1219,66 @@ final class AppController: ObservableObject {
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let bundleID = app?.bundleIdentifier
             let name = app?.localizedName
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let prevBundle = self.exclusions.frontmostBundleID, let lang = self.currentLanguage {
-                    self.perAppLastLanguage[prevBundle] = lang
-                }
+            MainActor.assumeIsolated {
+                self?.activateApp(bundleID: bundleID, name: name)
+            }
+        }
+    }
 
-                self.exclusions.updateFrontmostApplication(bundleIdentifier: bundleID, localizedName: name)
-                self.syncFrontmostAppState()
-                self.keyMonitor.resetBuffer(reason: .appSwitch)
-                self.lastAutoCorrection = nil
-                self.lastConvertibleWord = nil
-                self.typingContext.clear()
+    func activateApp(bundleID: String?, name: String?) {
+        if bundleID == "com.switcher.app" || (bundleID != nil && bundleID == Bundle.main.bundleIdentifier) {
+            corrector.cancel()
+            return
+        }
+        if let prevBundle = exclusions.frontmostBundleID, let lang = currentLanguage {
+            perAppLastLanguage[prevBundle] = lang
+        }
 
-                // 1. Force English on Focus (e.g., Terminal, iTerm2, Ghostty, VS Code, Xcode)
-                // or Launcher apps (Spotlight, Raycast, Alfred).
-                self.scheduleFocusedContextInspection(delayed: true)
-                if self.exclusions.frontmostSwitchMode.forcesEnglishOnFocus
-                    || (self.settings.autoEnglishInLaunchersAndSearch
-                        && bundleID.map({ FocusContextInspector.launcherBundleIDs.contains($0) }) == true) {
-                    if self.inputSources.currentLanguage != .english {
-                        let previous = self.inputSources.currentLanguage
-                        let preferredID = self.settings.preferredSourceID(for: .english)
-                        if self.inputSources.selectLanguage(.english, preferredSourceID: preferredID) {
-                            self.showHUDIfEnabled(from: previous, to: .english, subtitle: "Force EN")
-                        }
-                    }
-                    return
-                }
+        exclusions.updateFrontmostApplication(bundleIdentifier: bundleID, localizedName: name)
+        syncFrontmostAppState()
+        keyMonitor.resetBuffer(reason: .appSwitch)
+        clearLastAutoCorrectionIfNeeded()
+        recentAutoCorrectionForFeedback = nil
+        lastConvertibleWord = nil
+        typingContext.clear()
 
-                // 2. If the current layout is disallowed in this app (e.g. Hebrew in an EN+RU app), switch cleanly.
-                let allowedInApp = self.effectiveCycleLanguagesForFrontmostApp
-                if let current = self.inputSources.currentLanguage,
-                   !allowedInApp.isEmpty,
-                   !allowedInApp.contains(current),
-                   let fallback = allowedInApp.first {
-                    let preferredID = self.settings.preferredSourceID(for: fallback)
-                    _ = self.inputSources.selectLanguage(fallback, preferredSourceID: preferredID)
-                    return
-                }
+        guard !settings.isPaused, !isProtectedContext else { return }
 
-                // 3. Optional per-app remembered keyboard layout restoration.
-                if self.settings.rememberLayoutPerApp,
-                   let newBundle = self.exclusions.frontmostBundleID,
-                   let rememberedLang = self.perAppLastLanguage[newBundle],
-                   allowedInApp.contains(rememberedLang),
-                   rememberedLang != self.inputSources.currentLanguage {
-                    let preferredID = self.settings.preferredSourceID(for: rememberedLang)
-                    _ = self.inputSources.selectLanguage(rememberedLang, preferredSourceID: preferredID)
+        // 1. Force English on Focus (e.g., Terminal, iTerm2, Ghostty, VS Code, Xcode)
+        // or Launcher apps (Spotlight, Raycast, Alfred).
+        scheduleFocusedContextInspection(trigger: .appActivation)
+        if exclusions.frontmostSwitchMode.forcesEnglishOnFocus
+            || (settings.autoEnglishInLaunchersAndSearch
+                && bundleID.map({ FocusContextInspector.launcherBundleIDs.contains($0) }) == true) {
+            if inputSources.currentLanguage != .english {
+                let previous = inputSources.currentLanguage
+                let preferredID = settings.preferredSourceID(for: .english)
+                if inputSources.selectLanguage(.english, preferredSourceID: preferredID) {
+                    showHUDIfEnabled(from: previous, to: .english, subtitle: "Force EN")
                 }
             }
+            return
+        }
+
+        // 2. If the current layout is disallowed in this app (e.g. Hebrew in an EN+RU app), switch cleanly.
+        let allowedInApp = effectiveCycleLanguagesForFrontmostApp
+        if let current = inputSources.currentLanguage,
+           !allowedInApp.isEmpty,
+           !allowedInApp.contains(current),
+           let fallback = allowedInApp.first {
+            let preferredID = settings.preferredSourceID(for: fallback)
+            _ = inputSources.selectLanguage(fallback, preferredSourceID: preferredID)
+            return
+        }
+
+        // 3. Optional per-app remembered keyboard layout restoration.
+        if settings.rememberLayoutPerApp,
+           let newBundle = exclusions.frontmostBundleID,
+           let rememberedLang = perAppLastLanguage[newBundle],
+           allowedInApp.contains(rememberedLang),
+           rememberedLang != inputSources.currentLanguage {
+            let preferredID = settings.preferredSourceID(for: rememberedLang)
+            _ = inputSources.selectLanguage(rememberedLang, preferredSourceID: preferredID)
         }
     }
 
@@ -1029,39 +1300,73 @@ final class AppController: ObservableObject {
                 self?.togglePaused()
             }
         }
-        let reloadObs = dnc.addObserver(forName: SwitcherIPCNotification.reloadConfig, object: nil, queue: .main) { [weak self] _ in
+        let reloadObs = dnc.addObserver(forName: SwitcherIPCNotification.reloadConfig, object: nil, queue: .main) { [weak self] notification in
+            guard let revision = notification.object as? String else { return }
             Task { @MainActor [weak self] in
-                _ = self?.importDotfilesConfig()
+                self?.importCLIConfig(revision: revision)
             }
         }
 
         ipcObservers = [pauseObs, resumeObs, toggleObs, reloadObs]
     }
 
-    private func scheduleFocusedContextInspection(delayed: Bool) {
-        guard settings.autoEnglishInLaunchersAndSearch, permissions.isAccessibilityGranted else {
-            focusedContext = .normal
-            return
-        }
-        focusCheckTask?.cancel()
-        // Always run AX inspection asynchronously off the synchronous CGEventTap return path
-        // so busy Electron/browser apps can never introduce keystroke latency.
-        focusCheckTask = Task { @MainActor [weak self] in
-            if delayed {
-                try? await Task.sleep(nanoseconds: 70_000_000)
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.applyFocusedContextInspection()
-        }
+    private func cancelFocusChecks() {
+        focusCheckGeneration &+= 1
+        focusCheckWorkItem?.cancel()
+        focusCheckWorkItem = nil
+        if focusedContext != .normal { focusedContext = .normal }
     }
 
-    private func applyFocusedContextInspection() {
-        let context = focusInspector.inspectFocusedContext()
-        let previous = focusedContext
-        focusedContext = context
+    private func scheduleFocusedContextInspection(trigger: FocusCheckTrigger) {
+        guard observeSystem, !settings.isPaused, !isProtectedContext,
+              settings.autoEnglishInLaunchersAndSearch, permissions.isAccessibilityGranted else {
+            if focusedContext != .normal {
+                focusedContext = .normal
+            }
+            return
+        }
+        focusCheckWorkItem?.cancel()
+        focusCheckGeneration &+= 1
+        let generation = focusCheckGeneration
+        let inspector = focusInspector
 
-        // Transitioning into Spotlight, Raycast, Alfred, or a Search/URL bar -> auto-switch to EN.
-        if context.prefersEnglish && !previous.prefersEnglish {
+        // Run Accessibility IPC off `@MainActor` on a dedicated serial queue with a 40ms AX timeout
+        // so slow Electron/browser apps never block the main thread or CGEventTap.
+        let workItem = DispatchWorkItem { [weak self] in
+            let context = inspector.inspectFocusedContext()
+            Task { @MainActor [weak self] in
+                guard let self, self.focusCheckGeneration == generation else { return }
+                self.applyFocusedContextResult(
+                    context,
+                    trigger: trigger,
+                    generation: generation,
+                    allowRetry: true
+                )
+            }
+        }
+        focusCheckWorkItem = workItem
+        focusInspectionQueue.asyncAfter(deadline: .now() + .milliseconds(70), execute: workItem)
+    }
+
+    private func applyFocusedContextResult(
+        _ context: FocusedContextKind,
+        trigger: FocusCheckTrigger,
+        generation: UInt64,
+        allowRetry: Bool
+    ) {
+        guard !settings.isPaused, settings.autoEnglishInLaunchersAndSearch,
+              !isProtectedContext, generation == focusCheckGeneration else { return }
+        let previous = focusedContext
+        if focusedContext != context {
+            focusedContext = context
+        }
+
+        // Switch to EN when entering a launcher/URL/Search bar, or on explicit Cmd+T/L/K/E/Space
+        // shortcut or app activation (even if already inside the URL bar after a Russian search).
+        // Mouse clicks inside an already-focused URL/Search bar keep the current layout so editing
+        // a Russian query with the mouse never yanks the user back to EN.
+        if context.prefersEnglish
+            && (!previous.prefersEnglish || trigger == .explicitShortcut || trigger == .appActivation) {
             if inputSources.currentLanguage != .english {
                 let prevLang = inputSources.currentLanguage
                 let preferredID = settings.preferredSourceID(for: .english)
@@ -1070,6 +1375,30 @@ final class AppController: ObservableObject {
                     logger.info("Auto-switched to EN for \(context.label ?? "launcher/search", privacy: .public)")
                 }
             }
+            return
+        }
+
+        // New-tab timing guard: Cmd+T in Firefox/Chrome can take 100–180 ms before urlbar-input
+        // receives AX focus. Schedule one lightweight follow-up inspection 120 ms later.
+        if allowRetry,
+           trigger == .explicitShortcut,
+           !context.prefersEnglish,
+           FocusContextInspector.isBrowser(bundleID: frontmostBundleID) {
+            let inspector = focusInspector
+            let retryItem = DispatchWorkItem { [weak self] in
+                let retryContext = inspector.inspectFocusedContext()
+                Task { @MainActor [weak self] in
+                    guard let self, self.focusCheckGeneration == generation else { return }
+                    self.applyFocusedContextResult(
+                        retryContext,
+                        trigger: trigger,
+                        generation: generation,
+                        allowRetry: false
+                    )
+                }
+            }
+            focusCheckWorkItem = retryItem
+            focusInspectionQueue.asyncAfter(deadline: .now() + .milliseconds(120), execute: retryItem)
         }
     }
 
@@ -1079,11 +1408,23 @@ final class AppController: ObservableObject {
         }
     }
 
+    private var isProtectedContext: Bool {
+        isSecureInputActive || keyMonitor.isProtectedApp || keyMonitor.isProtectedAppProvider?() == true
+    }
+
     private func syncFrontmostAppState() {
-        frontmostAppName = exclusions.frontmostAppName
-        frontmostBundleID = exclusions.frontmostBundleID
-        frontmostSwitchMode = exclusions.frontmostSwitchMode
-        isFrontmostAppExcluded = exclusions.isFrontmostAppExcluded
+        keyMonitor.isProtectedApp = AppExclusionManager.isProtectedPasswordManager(bundleIdentifier: exclusions.frontmostBundleID)
+        let appName = exclusions.frontmostAppName
+        if frontmostAppName != appName { frontmostAppName = appName }
+
+        let bundleID = exclusions.frontmostBundleID
+        if frontmostBundleID != bundleID { frontmostBundleID = bundleID }
+
+        let mode = exclusions.frontmostSwitchMode
+        if frontmostSwitchMode != mode { frontmostSwitchMode = mode }
+
+        let excluded = exclusions.isFrontmostAppExcluded
+        if isFrontmostAppExcluded != excluded { isFrontmostAppExcluded = excluded }
     }
 
     private func bootstrapMonitoring() {
@@ -1105,10 +1446,18 @@ final class AppController: ObservableObject {
         committedWord: CommittedWord,
         boundary: BoundaryKeystroke
     ) -> Bool {
+        let decisionStart = ProcessInfo.processInfo.systemUptime
+        // Previous auto-correction was NOT undone or fought back against before the next word committed:
+        // gently decay this app's adaptive extra margin.
+        if recentAutoCorrectionForFeedback != nil {
+            recentAutoCorrectionForFeedback = nil
+            adaptiveLearner.recordCleanAutoSwitch(in: frontmostBundleID)
+        }
+
         let activeLanguage = committedWord.activeLanguage ?? inputSources.currentLanguage
 
         if let activeLang = activeLanguage,
-           boundary.reason == .space || boundary.reason == .tab || boundary.reason == .punctuation {
+           boundary.literalSuffix != nil {
             lastConvertibleWord = ConvertibleWordState(
                 entries: committedWord.entries,
                 currentLanguage: activeLang,
@@ -1118,17 +1467,18 @@ final class AppController: ObservableObject {
             )
         } else {
             lastConvertibleWord = nil
-            if boundary.reason == .escape || boundary.reason == .newline {
-                typingContext.clear()
-            }
+            typingContext.clear()
+            editAnchor = nil
+            clearLastAutoCorrectionIfNeeded()
         }
 
         // Suspend auto-switching when paused, disabled, inside excluded/Force-EN app,
-        // inside a launcher/URL search bar, or inside inline `code`.
+        // inside a launcher overlay (Spotlight/Raycast/Alfred), or inside inline `code`.
+        // Browser URL/Search bars remain eligible for bilingual auto-switching (dictionary-guarded).
         guard !settings.isPaused,
               settings.isAutoSwitchEnabled,
               !exclusions.isFrontmostAppExcluded,
-              !(settings.autoEnglishInLaunchersAndSearch && focusedContext.prefersEnglish),
+              !(settings.autoEnglishInLaunchersAndSearch && focusedContext.suspendsAutoSwitching),
               !keyMonitor.isInsideInlineCode,
               !corrector.isInjecting else {
             return false
@@ -1149,17 +1499,25 @@ final class AppController: ObservableObject {
             return false
         }
 
+        var detectionConfig = settings.detectionConfig
+        if settings.autoEnglishInLaunchersAndSearch && focusedContext.requiresDictionaryMatchForAutoSwitch {
+            detectionConfig.requireDictionaryMatch = true
+        }
+
         let decision = languageDetector.evaluate(
             committedWord: committedWord,
             currentLanguage: activeLanguage,
             candidateLanguages: candidateLanguages,
             mapper: cachedMapper,
-            config: settings.detectionConfig,
+            config: detectionConfig,
             ignoredWords: adaptiveLearner.allIgnoredWords,
             learnedSwitchRules: adaptiveLearner.learnedSwitchRules,
-            context: typingContext
+            context: typingContext,
+            adaptivePatterns: adaptiveLearner.patternSnapshot(forBundleID: frontmostBundleID)
         )
-        self.lastDetectionDecision = decision
+        diagnostics.recordDetectionDecision(
+            decision, elapsedMs: (ProcessInfo.processInfo.systemUptime - decisionStart) * 1000
+        )
 
         guard case .switchTo(let targetLanguage) = decision.action else {
             // Optional double-capital fix (`ПРивет` -> `Привет`, `HEllo` -> `Hello`) when staying in current layout.
@@ -1167,28 +1525,32 @@ final class AppController: ObservableObject {
                settings.isRetroactiveAutoCorrectEnabled,
                boundary.reason.triggersAutoDetection,
                let fixedCapitals = DoubleCapitalFixer.fixIfNeeded(committedWord.text) {
-                corrector.replaceText(
-                    deleteCount: committedWord.text.count,
-                    replacementText: fixedCapitals,
-                    targetLanguage: nil,
-                    preferredSourceID: nil,
-                    replayBoundary: boundary,
-                    method: settings.textInjectionMethod,
-                    inputSources: inputSources
-                )
-                lastAutoSwitchSummary = "Capital fix: \(committedWord.text) → \(fixedCapitals)"
-                return true
+                performEdit(
+                    from: committedWord.text, to: fixedCapitals, language: nil, boundary: boundary
+                ) { app in
+                    app.diagnostics.recordAutoSwitchSummary("Capital fix: \(committedWord.text) → \(fixedCapitals)")
+                }
+                return false
             }
 
-            if let activeLang = activeLanguage, boundary.reason != .escape && boundary.reason != .newline {
-                let currentScore = decision.candidates.first(where: { $0.language == activeLang })
-                let isValidCurrent = (currentScore?.isAnyDictionaryMatch ?? false)
-                    || ((currentScore?.isStructurallyValid ?? false) && (currentScore?.score ?? -10) > -0.75)
+            if let activeLang = activeLanguage, boundary.literalSuffix != nil {
+                let isValidCurrent: Bool
+                if committedWord.entries.count <= 2 {
+                    isValidCurrent = LanguageLexicons.isStandaloneShortWord(
+                        committedWord.text.lowercased(),
+                        in: activeLang
+                    )
+                } else {
+                    let currentScore = decision.candidates.first(where: { $0.language == activeLang })
+                    isValidCurrent = (currentScore?.isAnyDictionaryMatch ?? false)
+                        || ((currentScore?.isStructurallyValid ?? false) && (currentScore?.score ?? -10) > -0.75)
+                }
                 typingContext.record(
                     text: committedWord.text,
                     entries: committedWord.entries,
                     language: activeLang,
-                    wasValidInLanguage: isValidCurrent
+                    wasValidInLanguage: isValidCurrent,
+                    trailingBoundaryReason: boundary.reason
                 )
             }
             return false
@@ -1203,79 +1565,83 @@ final class AppController: ObservableObject {
                 ?? cachedMapper.project(committedWord.entries, to: targetLanguage)
             let originalText = committedWord.text
 
-            corrector.replaceText(
-                deleteCount: originalText.count,
-                replacementText: convertedText,
-                targetLanguage: targetLanguage,
-                preferredSourceID: preferredID,
-                replayBoundary: boundary,
-                method: settings.textInjectionMethod,
-                inputSources: inputSources
-            )
+            // Two-Word Retroactive Healing: if the immediately preceding 1–2 char Space-delimited token was
+            // mistyped in the same layout and projects to a standalone short word in `targetLanguage`
+            // (e.g., `yt hf,jnftn` -> `не работает`, `d rjycjkb` -> `в консоли`), heal both words atomically!
+            var effectiveOriginalText = originalText
+            var effectiveConvertedText = convertedText
+            var effectiveEntries = committedWord.entries
 
-            if settings.playSoundOnAutoCorrect {
-                NSSound(named: NSSound.Name("Tink"))?.play()
+            if let activeLang = activeLanguage,
+               let prev = typingContext.previousShortHealCandidate,
+               prev.language == activeLang {
+                let prevProjected = cachedMapper.project(prev.entries, to: targetLanguage)
+                if !prevProjected.isEmpty,
+                   prevProjected != prev.text,
+                   LanguageLexicons.isStandaloneShortWord(prevProjected.lowercased(), in: targetLanguage),
+                   !LanguageLexicons.isStandaloneShortWord(prev.text.lowercased(), in: prev.language) {
+                    effectiveOriginalText = prev.text + " " + originalText
+                    effectiveConvertedText = prevProjected + " " + convertedText
+                    effectiveEntries = prev.entries
+                        + [KeystrokeEntry(keyCode: WordBuffer.KeyCode.space, modifiers: [], character: " ")]
+                        + committedWord.entries
+                }
             }
 
-            autoSwitchCount += 1
-            statusError = nil
-            recordLanguageForCurrentApp(targetLanguage)
-            showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: "Auto")
-            lastAutoSwitchSummary = "\(fromBadge) → \(targetLanguage.badge): \(originalText) → \(convertedText)"
-
-            typingContext.clear()
-            if boundary.reason != .newline {
-                typingContext.record(
-                    text: convertedText,
-                    entries: committedWord.entries,
-                    language: targetLanguage,
-                    wasValidInLanguage: true
+            performEdit(
+                from: effectiveOriginalText, to: effectiveConvertedText, language: targetLanguage, boundary: boundary
+            ) { app in
+                if app.settings.playSoundOnAutoCorrect {
+                    NSSound(named: NSSound.Name("Tink"))?.play()
+                }
+                app.diagnostics.incrementAutoSwitchCount()
+                app.recordLanguageForCurrentApp(targetLanguage)
+                let canUndo = boundary.literalSuffix != nil && activeLanguage != nil
+                let hint = canUndo && app.settings.isQuickBackspaceUndoEnabled ? " · ⌫" : ""
+                let subtitle = "\(app.truncatedHUDToken(effectiveOriginalText)) → \(app.truncatedHUDToken(effectiveConvertedText))\(hint)"
+                app.showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: subtitle)
+                app.diagnostics.recordAutoSwitchSummary(
+                    "\(fromBadge) → \(targetLanguage.badge): \(effectiveOriginalText) → \(effectiveConvertedText)"
+                )
+                guard boundary.literalSuffix != nil else { return }
+                app.typingContext.record(
+                    text: convertedText, entries: committedWord.entries, language: targetLanguage,
+                    wasValidInLanguage: true, trailingBoundaryReason: boundary.reason
+                )
+                if let originalLang = activeLanguage {
+                    let record = LastCorrectionRecord(
+                        originalEntries: effectiveEntries, originalText: effectiveOriginalText,
+                        originalLanguage: originalLang, convertedText: effectiveConvertedText,
+                        targetLanguage: targetLanguage, trailingBoundary: boundary,
+                        wasAutomatic: true, timestamp: app.now()
+                    )
+                    app.lastAutoCorrection = record
+                    app.recentAutoCorrectionForFeedback = record
+                }
+                app.lastConvertibleWord = ConvertibleWordState(
+                    entries: effectiveEntries, currentLanguage: targetLanguage,
+                    currentText: effectiveConvertedText, trailingBoundary: boundary, hasBeenConverted: true
                 )
             }
-
-            if let originalLang = activeLanguage {
-                lastAutoCorrection = LastCorrectionRecord(
-                    originalEntries: committedWord.entries,
-                    originalText: originalText,
-                    originalLanguage: originalLang,
-                    convertedText: convertedText,
-                    targetLanguage: targetLanguage,
-                    trailingBoundary: boundary,
-                    wasAutomatic: true
-                )
-            }
-
-            if boundary.reason != .newline {
-                lastConvertibleWord = ConvertibleWordState(
-                    entries: committedWord.entries,
-                    currentLanguage: targetLanguage,
-                    currentText: convertedText,
-                    trailingBoundary: boundary,
-                    hasBeenConverted: true
-                )
-            } else {
-                lastConvertibleWord = nil
-            }
-
-            logger.info(
-                "Auto-corrected \(fromBadge, privacy: .public) -> \(targetLanguage.badge, privacy: .public) in \(String(format: "%.2f", decision.evaluationTimeMs), privacy: .public)ms"
-            )
-            return true
+            return false
         } else {
             let switched = inputSources.selectLanguage(targetLanguage, preferredSourceID: preferredID)
             if switched {
-                statusError = nil
-                autoSwitchCount += 1
+                setStatusError(nil)
+                diagnostics.incrementAutoSwitchCount()
                 recordLanguageForCurrentApp(targetLanguage)
-                showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: "Auto")
                 let convertedPreview = decision.winningCandidate?.cleanedWord ?? ""
-                lastAutoSwitchSummary = "\(fromBadge) → \(targetLanguage.badge): \(committedWord.text) → \(convertedPreview)"
+                let hudSubtitle = convertedPreview.isEmpty
+                    ? "Auto"
+                    : "\(truncatedHUDToken(committedWord.text)) → \(truncatedHUDToken(convertedPreview))"
+                showHUDIfEnabled(from: activeLanguage, to: targetLanguage, subtitle: hudSubtitle)
+                diagnostics.recordAutoSwitchSummary("\(fromBadge) → \(targetLanguage.badge): \(committedWord.text) → \(convertedPreview)")
                 typingContext.clear()
                 logger.info(
                     "Auto-switched \(fromBadge, privacy: .public) -> \(targetLanguage.badge, privacy: .public)"
                 )
             } else {
-                statusError = inputSources.lastSwitchError
+                setStatusError(inputSources.lastSwitchError)
             }
             return false
         }
@@ -1283,12 +1649,14 @@ final class AppController: ObservableObject {
 
     private func startMonitoringIfPossible() {
         guard permissions.isAccessibilityGranted else {
-            isMonitoringActive = false
+            if isMonitoringActive { isMonitoringActive = false }
             return
         }
         let started = keyMonitor.start()
-        isMonitoringActive = started
-        statusError = started ? nil : keyMonitor.lastError
+        if isMonitoringActive != started {
+            isMonitoringActive = started
+        }
+        setStatusError(started ? nil : keyMonitor.lastError)
         if started {
             logger.info("GlobalKeyMonitor CGEventTap started successfully.")
         }

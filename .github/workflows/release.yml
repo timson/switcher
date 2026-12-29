@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.4.0); defaults to VERSION file"
+        description: "Existing tag for the selected commit (defaults to v + VERSION)"
         required: false
         type: string
 
@@ -22,20 +22,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Determine release version & tag
+      - name: Verify release tag, source commit and version
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${INPUT_TAG}" ]]; then
-            TAG="${INPUT_TAG}"
-          else
-            TAG="v$(cat VERSION)"
+          VERSION="$(cat VERSION)"
+          TAG="${INPUT_TAG:-v$VERSION}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$VERSION" ]]; then
+            echo "Expected an existing vX.Y.Z tag matching VERSION." >&2
+            exit 1
           fi
-          VERSION="${TAG#v}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$TAG" ]]; then
+            echo "The selected tag does not match VERSION." >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "Select the exact commit tagged $TAG as the workflow ref." >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -76,13 +84,14 @@ jobs:
           chmod +x scripts/bundle-app.sh scripts/package-release.sh
           ./scripts/package-release.sh --universal
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Switcher ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
-          files: |
-            dist/Switcher-*-macos-universal.zip
-            dist/Switcher-*-macos-universal.dmg
-            dist/SHA256SUMS.txt
+      - name: Verify artifacts and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ./scripts/verify-release.sh
+          gh release create "$TAG" --verify-tag --title "Switcher $TAG" --generate-notes \
+            "dist/Switcher-$VERSION-macos-universal.zip" \
+            "dist/Switcher-$VERSION-macos-universal.dmg" \
+            dist/SHA256SUMS.txt dist/switcher.rb

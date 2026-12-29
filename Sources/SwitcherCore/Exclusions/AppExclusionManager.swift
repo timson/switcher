@@ -111,6 +111,7 @@ public final class AppExclusionManager: ObservableObject {
         ExcludedAppRule(bundleIdentifier: "net.kovidgoyal.kitty", displayName: "kitty", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
         ExcludedAppRule(bundleIdentifier: "com.github.wez.wezterm", displayName: "WezTerm", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
         ExcludedAppRule(bundleIdentifier: "com.mitchellh.ghostty", displayName: "Ghostty", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
+        ExcludedAppRule(bundleIdentifier: "dev.herdr.app", displayName: "Herdr", mode: .forceEnglishWithAutoSwitch, allowedLanguages: [.english, .russian]),
         ExcludedAppRule(bundleIdentifier: "com.microsoft.VSCode", displayName: "Visual Studio Code", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
         ExcludedAppRule(bundleIdentifier: "com.todesktop.230313mzl4w4u92", displayName: "Cursor", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
         ExcludedAppRule(bundleIdentifier: "com.apple.dt.Xcode", displayName: "Xcode", mode: .forceEnglishOnFocus, allowedLanguages: [.english, .russian]),
@@ -125,13 +126,12 @@ public final class AppExclusionManager: ObservableObject {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        // A stored empty array is an explicit choice and takes precedence over legacy rules.
         if let data = defaults.data(forKey: Self.storageKeyV2),
-           let decoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: data),
-           !decoded.isEmpty {
+           let decoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: data) {
             self.rules = decoded
         } else if let legacyData = defaults.data(forKey: Self.storageKeyV1),
-                  let legacyDecoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: legacyData),
-                  !legacyDecoded.isEmpty {
+                  let legacyDecoded = try? JSONDecoder().decode([ExcludedAppRule].self, from: legacyData) {
             self.rules = legacyDecoded
         } else {
             self.rules = Self.defaultRules
@@ -331,7 +331,6 @@ public final class AppExclusionManager: ObservableObject {
 
     /// Replaces all per-app policy rules (used when importing from `~/.config/switcher/config.json`).
     public func replaceAllRules(_ newRules: [ExcludedAppRule]) {
-        guard !newRules.isEmpty else { return }
         rules = newRules
         persist()
     }

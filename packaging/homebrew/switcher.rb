@@ -1,6 +1,6 @@
 cask "switcher" do
   version "0.8.0"
-  sha256 :no_check
+  sha256 "0930d967c39ba9e26a521c17104a47c8866978f4a0902730787c1fd3ceec5c06"
 
   url "https://github.com/timson/switcher/releases/download/v#{version}/Switcher-#{version}-macos-universal.dmg"
   name "Switcher"

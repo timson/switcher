@@ -5,6 +5,7 @@ import SwitcherCore
 struct MenuBarContentView: View {
     @ObservedObject var controller: AppController
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -13,7 +14,10 @@ struct MenuBarContentView: View {
             if !controller.isAccessibilityGranted {
                 OnboardingBannerView(
                     onRequestPermission: { controller.requestAccessibilityPermission() },
-                    onOpenSettings: { controller.openAccessibilitySettings() }
+                    onOpenSettings: {
+                        dismissMenuBarPopover()
+                        controller.openAccessibilitySettings()
+                    }
                 )
             }
 
@@ -25,7 +29,11 @@ struct MenuBarContentView: View {
 
             if controller.settings.showBufferDiagnostics {
                 Divider()
-                bufferDiagnosticsSection
+                BufferDiagnosticsSectionView(
+                    diagnostics: controller.diagnostics,
+                    isSecureInputActive: controller.isSecureInputActive,
+                    onClear: { controller.clearDiagnostics() }
+                )
             }
 
             if let error = controller.statusError {
@@ -41,6 +49,12 @@ struct MenuBarContentView: View {
         }
         .padding(14)
         .frame(width: 310)
+        .onAppear {
+            controller.setMenuBarPopoverVisible(true)
+        }
+        .onDisappear {
+            controller.setMenuBarPopoverVisible(false)
+        }
     }
 
     // MARK: - Sections
@@ -299,30 +313,88 @@ struct MenuBarContentView: View {
         return "Auto-switch (\(autoBadges))"
     }
 
-    private var bufferDiagnosticsSection: some View {
+    private var footerSection: some View {
+        HStack {
+            Button {
+                openPreferencesWindow()
+            } label: {
+                Label("Preferences...", systemImage: "gearshape")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(",", modifiers: .command)
+
+            Spacer()
+
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Text("Quit")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("q", modifiers: .command)
+        }
+    }
+
+    // MARK: - Window Actions
+
+    @MainActor
+    private func dismissMenuBarPopover() {
+        let popoverWindow = NSApp.windows.first { window in
+            window.isVisible
+                && window.title != "Switcher Preferences"
+                && String(describing: type(of: window)).contains("MenuBarExtra")
+        } ?? NSApp.keyWindow
+
+        controller.setMenuBarPopoverVisible(false)
+        dismiss()
+        if let popoverWindow, popoverWindow.title != "Switcher Preferences" {
+            popoverWindow.orderOut(nil)
+        }
+    }
+
+    @MainActor
+    private func openPreferencesWindow() {
+        dismissMenuBarPopover()
+        openWindow(id: "preferences")
+        NSApp.activate(ignoringOtherApps: true)
+        Task { @MainActor in
+            if let preferencesWindow = NSApp.windows.first(where: { $0.title == "Switcher Preferences" }) {
+                preferencesWindow.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+}
+
+private struct BufferDiagnosticsSectionView: View {
+    @ObservedObject var diagnostics: DiagnosticsStore
+    let isSecureInputActive: Bool
+    let onClear: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Live Detection Inspector")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                if controller.autoSwitchCount > 0 {
-                    Text("(\(controller.autoSwitchCount) switches)")
+                if diagnostics.autoSwitchCount > 0 {
+                    Text("(\(diagnostics.autoSwitchCount) switches)")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !controller.recentCommittedWords.isEmpty
-                    || !controller.currentWordBuffer.isEmpty
-                    || controller.lastDetectionDecision != nil {
-                    Button("Clear") {
-                        controller.clearDiagnostics()
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 10))
+                if !diagnostics.recentCommittedWords.isEmpty
+                    || !diagnostics.currentWordBuffer.isEmpty
+                    || diagnostics.lastDetectionDecision != nil {
+                    Button("Clear", action: onClear)
+                        .buttonStyle(.link)
+                        .font(.system(size: 10))
                 }
             }
 
-            if controller.isSecureInputActive {
+            if isSecureInputActive {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.shield.fill")
                         .foregroundStyle(.blue)
@@ -339,13 +411,13 @@ struct MenuBarContentView: View {
                         Text("Buffer:")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
-                        Text(controller.currentWordBuffer.isEmpty ? "—" : controller.currentWordBuffer)
+                        Text(diagnostics.currentWordBuffer.isEmpty ? "—" : diagnostics.currentWordBuffer)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .lineLimit(1)
                             .truncationMode(.head)
                     }
 
-                    if let summary = controller.lastAutoSwitchSummary {
+                    if let summary = diagnostics.lastAutoSwitchSummary {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 10))
@@ -361,7 +433,7 @@ struct MenuBarContentView: View {
                         .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.12)))
                     }
 
-                    if let decision = controller.lastDetectionDecision, !decision.candidates.isEmpty {
+                    if let decision = diagnostics.lastDetectionDecision, !decision.candidates.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(decision.candidates, id: \.language) { cand in
                                 HStack(spacing: 4) {
@@ -406,19 +478,24 @@ struct MenuBarContentView: View {
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 } else {
-                                    Text("Auto-switched")
+                                    Text("Switch suggested")
                                         .font(.system(size: 9, weight: .medium))
                                         .foregroundStyle(Color.accentColor)
                                 }
                                 Spacer()
-                                Text(String(format: "%.1fms", decision.evaluationTimeMs))
+                                Text(String(format: "%.2f ms decision", diagnostics.decisionTimeMs ?? decision.evaluationTimeMs))
                                     .font(.system(size: 8, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.top, 1)
+                            if let elapsed = diagnostics.editTimeMs {
+                                Text(String(format: "%.1f ms edit", elapsed))
+                                    .font(.system(size: 9, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.top, 2)
-                    } else if let latest = controller.recentCommittedWords.first {
+                    } else if let latest = diagnostics.recentCommittedWords.first {
                         HStack(spacing: 4) {
                             Text("Last:")
                                 .font(.system(size: 10))
@@ -437,31 +514,6 @@ struct MenuBarContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
             }
-        }
-    }
-
-    private var footerSection: some View {
-        HStack {
-            Button {
-                openWindow(id: "preferences")
-                NSApp.activate(ignoringOtherApps: true)
-            } label: {
-                Label("Preferences...", systemImage: "gearshape")
-                    .font(.system(size: 12))
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Text("Quit")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("q", modifiers: .command)
         }
     }
 }

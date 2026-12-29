@@ -13,7 +13,7 @@ public enum LanguageLexicons {
         "sudo", "grep", "rg", "fd", "fzf", "awk", "sed", "jq", "yq", "curl", "wget", "vim", "nvim", "nano",
         "zsh", "bash", "fish", "tmux", "screen", "gpg", "tls", "ssl", "tcp", "udp", "dns", "vpn", "mtu", "bgp",
         "jwt", "oauth", "oidc", "saml", "uuid", "ulid", "utf", "ascii", "regex", "cron", "grpc", "rest", "graphql", "wasm",
-        "cpu", "gpu", "npu", "ram", "ssd", "nvme", "hdd", "usb", "mac", "macos", "ios", "ipad", "xcode", "swift",
+        "cpu", "gpu", "npu", "ram", "ssd", "nvme", "hdd", "usb", "arm64", "mac", "macos", "ios", "ipad", "xcode", "swift",
         "rust", "rustc", "cargo", "golang", "python", "pytest", "node", "react", "vue", "svelte", "vite", "esbuild",
         // DevOps, containers, cloud & SRE
         "docker", "podman", "k8s", "k3s", "k9s", "kubectl", "helm", "minikube", "kind", "argo", "argocd", "flux",
@@ -25,8 +25,11 @@ public enum LanguageLexicons {
         "openssl", "certbot", "rsync", "chmod", "chown", "chgrp", "xargs", "htop", "btop", "bat", "tldr",
         "ls", "cd", "pwd", "cat", "rm", "mv", "cp", "mkdir", "rmdir", "touch", "ps", "pkill", "pgrep", "df", "du",
         "gh", "glab", "mvn", "gradle", "cmake", "ninja", "bazel", "mise", "asdf", "nix", "nixos",
-        // AI / CLI agents / workflows / chat abbreviations
+        // AI / CLI agents / workflows / infrastructure / chat abbreviations
         "llm", "gpt", "mcp", "rag", "ml", "ai", "gemini", "codex", "claude", "aider", "copilot", "agy",
+        "ollama", "vllm", "qwen", "openvino", "onnx", "gguf", "lora",
+        "subagent", "subagents", "worktree", "worktrees", "orchestrator", "herdr",
+        "proxmox", "mikrotik", "wireguard", "tailscale", "portainer", "nodered", "flipper", "zfs",
         "ui", "ux", "qa", "ci", "cd", "pr", "mr", "wip", "rfc", "adr", "sre", "sla", "slo",
         "todo", "fixme", "bug", "feat", "docs", "test", "spec", "lint", "fmt", "diff", "log", "tmp", "var", "etc", "opt",
         "ok", "okay", "lol", "omg", "btw", "fyi", "asap", "tbd", "eta", "idk", "imo", "imho", "tbh",
@@ -34,13 +37,13 @@ public enum LanguageLexicons {
     ]
 
     /// High-frequency English words (lowercase).
-    public static let englishWords: Set<String> = Set(englishWordList.split(separator: " ").map(String.init))
+    public static let englishWords: Set<String> = Set(englishWordList.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// High-frequency Russian words (lowercase Cyrillic).
-    public static let russianWords: Set<String> = Set(russianWordList.split(separator: " ").map(String.init))
+    public static let russianWords: Set<String> = Set(russianWordList.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// High-frequency Modern Hebrew words (unvocalized).
-    public static let hebrewWords: Set<String> = Set(hebrewWordList.split(separator: " ").map(String.init))
+    public static let hebrewWords: Set<String> = Set(hebrewWordList.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// Common brand & product names (lowercased for matching) protected from false switching
     /// and recognized even when accidentally typed in Russian/Hebrew layout (e.g., `ПшеРги` -> `GitHub`).
@@ -77,6 +80,32 @@ public enum LanguageLexicons {
         }
     }
 
+    private static let russianSingleLetterWords: Set<String> = ["в", "и", "с", "к", "у", "о", "а", "я"]
+    private static let ukrainianSingleLetterWords: Set<String> = ["в", "у", "і", "й", "з", "о", "а", "я"]
+
+    /// True if a 1–2 character token is a legitimate standalone word in `language`
+    /// (used for two-word retroactive healing such as `yt hf,jnftn` -> `не работает`, `d rjycjkb` -> `в консоли`).
+    public static func isStandaloneShortWord(_ lower: String, in language: SupportedLanguage) -> Bool {
+        let cleaned = lower.lowercased()
+        switch cleaned.count {
+        case 1:
+            switch language {
+            case .english:
+                return cleaned == "a" || cleaned == "i"
+            case .russian:
+                return russianSingleLetterWords.contains(cleaned)
+            case .ukrainian:
+                return ukrainianSingleLetterWords.contains(cleaned)
+            default:
+                return false
+            }
+        case 2:
+            return contains(cleaned, in: language)
+        default:
+            return false
+        }
+    }
+
     /// High-frequency Ukrainian words (distinguished from Russian by і/ї/є/ґ & core vocabulary).
     public static let ukrainianWords: Set<String> = Set("""
     привіт вітаю дякую будь ласка добре так ні що це як коли чому де хто можна потрібно зараз
@@ -86,7 +115,7 @@ public enum LanguageLexicons {
     знаю хочу можу треба має варто давайте давай скажи розкажи покажи допоможи почекай хвилинку
     повідомлення лист пошта дзвінок телефон комп'ютер сервер дані система оновлення помилка проблема
     рішення відповідь питання ідея план список ім'я місце книга музика фільм гра гроші ціна швидко
-    """.split(separator: " ").map(String.init))
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     // MARK: - Curated Offline Word Lists
 

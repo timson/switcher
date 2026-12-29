@@ -112,6 +112,11 @@ public struct WordBuffer: Sendable {
 
         // Word-committing boundaries (Space, Return, Enter, Tab, Escape).
         if let boundaryReason = commitBoundaryReason(for: keyCode) {
+            // A modified boundary may be an app command. Replaying Shift+Return
+            // as Return, for example, can send a message instead of adding a line.
+            if !modifiers.isDisjoint(with: [.shift, .option]) {
+                return discard(reason: .shortcut)
+            }
             return commitIfNonEmpty(
                 reason: boundaryReason,
                 activeLanguage: activeLanguage,

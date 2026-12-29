@@ -85,7 +85,7 @@ public enum UndoAutoSwitchHotkeyPreset: String, CaseIterable, Codable, Identifia
     }
 }
 
-/// Strategy used by `RetroactiveCorrector` to type converted text after erasing the mistyped word.
+/// Insertion strategy for highlighted text. Unselected words always use direct AX edits.
 public enum TextInjectionMethod: String, CaseIterable, Codable, Identifiable, Sendable {
     case unicodeEvents = "unicode_events"
     case clipboardPaste = "clipboard_paste"
@@ -94,15 +94,13 @@ public enum TextInjectionMethod: String, CaseIterable, Codable, Identifiable, Se
 
     public var title: String {
         switch self {
-        case .unicodeEvents: return "Direct Unicode Events (Recommended)"
+        case .unicodeEvents: return "Accessibility with Unicode Fallback (Recommended)"
         case .clipboardPaste: return "Clipboard-Preserving Paste (Fallback)"
         }
     }
 }
 
-/// Captures the boundary keystroke that terminated a word so `RetroactiveCorrector`
-/// can swallow it, fix the word, and faithfully replay it afterward (preventing premature
-/// sends on Return in chat apps and avoiding race conditions on Space/punctuation).
+/// A native boundary event. Only literal separators form part of a reversible edit.
 public struct BoundaryKeystroke: Equatable, Sendable {
     public let keyCode: UInt16
     public let modifiers: KeyModifierFlags
@@ -121,15 +119,16 @@ public struct BoundaryKeystroke: Equatable, Sendable {
         self.reason = reason
     }
 
-    /// Number of visible characters this boundary inserts into a text field when not swallowed.
-    public var insertedCharacterCount: Int {
+    /// Return and Tab can submit a form or move focus. They are never editable suffixes.
+    public var literalSuffix: String? {
         switch reason {
-        case .space, .tab, .punctuation:
-            return 1
-        case .newline, .escape, .navigation, .mouseClick, .shortcut, .appSwitch, .layoutSwitch, .secureInput, .paused, .manualReset:
-            return 0
+        case .space: return " "
+        case .punctuation: return character.isEmpty ? nil : character
+        default: return nil
         }
     }
+
+    public var insertedCharacterCount: Int { literalSuffix?.count ?? 0 }
 }
 
 /// Snapshot of a retroactive conversion so it can be undone cleanly or cycled to a third language.

@@ -24,20 +24,29 @@ public enum SwitcherCLICommand: Equatable, Sendable {
     case help
     case invalid(String)
 
-    /// Recognizes whether `arguments` (excluding `argv[0]`) represent a CLI invocation rather than a GUI launch.
+    /// Only a launch with no user arguments should run the GUI. An unknown command
+    /// must produce a CLI error instead of starting another event tap.
     public static func isCLIInvocation(arguments: [String]) -> Bool {
-        // Ignore macOS LaunchServices `-psn_*` or Apple persistence flags.
-        let meaningful = arguments.filter { !$0.hasPrefix("-psn_") && !$0.hasPrefix("-NSDocumentRevisions") && !$0.hasPrefix("-Apple") }
-        guard let first = meaningful.first else { return false }
-        let knownHeads: Set<String> = [
-            "status", "set", "cycle", "pause", "resume", "toggle-pause",
-            "doctor", "config", "version", "help", "--help", "-h", "--version", "-v"
-        ]
-        return knownHeads.contains(first.lowercased())
+        !userArguments(arguments).isEmpty
+    }
+
+    private static func userArguments(_ arguments: [String]) -> ArraySlice<String> {
+        var args = arguments[...]
+        while let flag = args.first {
+            if flag.hasPrefix("-psn_") {
+                args = args.dropFirst()
+            } else if flag.hasPrefix("-NSDocumentRevisions") || flag.hasPrefix("-Apple") {
+                // LaunchServices supplies a separate value for these defaults.
+                args = args.dropFirst(flag.contains("=") ? 1 : 2)
+            } else {
+                break
+            }
+        }
+        return args
     }
 
     public static func parse(arguments: [String]) -> SwitcherCLICommand {
-        let args = arguments.filter { !$0.hasPrefix("-psn_") }
+        let args = userArguments(arguments)
         guard let first = args.first?.lowercased() else {
             return .help
         }

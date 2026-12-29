@@ -342,7 +342,10 @@ public final class AppSettings: ObservableObject {
 
         if let storedAuto = defaults.stringArray(forKey: Keys.autoSwitchLanguages) {
             let parsed = storedAuto.compactMap(SupportedLanguage.init(rawValue:))
-            self.autoSwitchLanguages = parsed.isEmpty ? SupportedLanguage.defaultAutoSwitchLanguages : parsed
+            // [] means the user unchecked every Auto language. Only fall back
+            // for a nonempty list that contains no recognizable language.
+            self.autoSwitchLanguages = !storedAuto.isEmpty && parsed.isEmpty
+                ? SupportedLanguage.defaultAutoSwitchLanguages : parsed
         } else {
             self.autoSwitchLanguages = SupportedLanguage.defaultAutoSwitchLanguages
         }
@@ -356,7 +359,7 @@ public final class AppSettings: ObservableObject {
         if defaults.object(forKey: Keys.showBufferDiagnostics) != nil {
             self.showBufferDiagnostics = defaults.bool(forKey: Keys.showBufferDiagnostics)
         } else {
-            self.showBufferDiagnostics = true
+            self.showBufferDiagnostics = false
         }
     }
 

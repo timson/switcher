@@ -75,56 +75,76 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
     }
 
     private let lock = NSLock()
+    private let nlInitLock = NSLock()
+    private let spellLock = NSLock()
     private var spellCache: [CacheKey: Bool] = [:]
     private var typoCache: [CacheKey: Bool] = [:]
+    private var mlCache: [String: [NLLanguage: Double]] = [:]
     private var availableSpellLanguages: Set<String> = []
+    private var availableSpellLanguagesLoaded = false
+    private var hasStartedSpellWarmUp = false
+    private var spellCheckerCooldownUntil: CFAbsoluteTime = 0
     private var embeddings: [SupportedLanguage: NLEmbedding] = [:]
     private var recognizer: NLLanguageRecognizer?
-    private var isWarmedUp = false
+    private var isNLInitialized = false
+    private var mlRecognizerEvaluationCountStorage = 0
     private let maxCacheEntries = 4096
+
+    private static let spellStallThresholdSeconds: CFAbsoluteTime = 0.050
+    private static let spellCooldownDurationSeconds: CFAbsoluteTime = 5.0
+
+    internal var mlRecognizerEvaluationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return mlRecognizerEvaluationCountStorage
+    }
 
     public init() {}
 
+    /// Thread-safe warm-up: loads `NaturalLanguage` embeddings & recognizer synchronously once
+    /// (with no race against concurrent `assess` calls) and schedules `NSSpellChecker` pre-warming
+    /// strictly on `@MainActor` so AppKit's spell checker is never warmed on a background thread.
     public func warmUp() {
+        ensureNLInitialized()
+
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.warmUpSpellCheckerAsync()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.warmUpSpellCheckerAsync()
+            }
+        }
+    }
+
+    /// Incrementally pre-warms `NSSpellChecker.shared` on `@MainActor`, yielding between languages
+    /// so app launch never blocks a UI frame.
+    @MainActor
+    public func warmUpSpellCheckerAsync() {
         lock.lock()
-        if isWarmedUp {
+        if hasStartedSpellWarmUp {
             lock.unlock()
             return
         }
-        isWarmedUp = true
+        hasStartedSpellWarmUp = true
         lock.unlock()
 
-        // Load on-device neural word embeddings (instant in-process lookup where available).
-        var loadedEmbeddings: [SupportedLanguage: NLEmbedding] = [:]
-        for lang in SupportedLanguage.allCases {
-            if let emb = NLEmbedding.wordEmbedding(for: Self.nlLanguage(for: lang)) {
-                loadedEmbeddings[lang] = emb
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let available = self.loadAvailableSpellLanguagesIfNeeded()
+            let samples: [(String, String)] = [
+                ("en", "hello"),
+                ("ru", "привет"),
+                ("he", "תודה"),
+                ("uk", "привіт")
+            ]
+            for (langCode, sample) in samples where available.contains(langCode) {
+                await Task.yield()
+                guard !self.isInSpellCheckerCooldown() else { break }
+                _ = self.performSpellCheck(word: sample, langCode: langCode)
             }
         }
-
-        let nlRecognizer = NLLanguageRecognizer()
-        nlRecognizer.languageConstraints = SupportedLanguage.allCases.map(Self.nlLanguage(for:))
-
-        // Warm up AppleSpell XPC service for installed languages on a background check.
-        let spellChecker = NSSpellChecker.shared
-        let available = Set(spellChecker.availableLanguages)
-
-        for (langCode, sample) in [("en", "hello"), ("ru", "привет"), ("he", "תודה"), ("uk", "привіт")] where available.contains(langCode) {
-            _ = spellChecker.checkSpelling(
-                of: sample,
-                startingAt: 0,
-                language: langCode,
-                wrap: false,
-                inSpellDocumentWithTag: 0,
-                wordCount: nil
-            )
-        }
-
-        lock.lock()
-        self.embeddings = loadedEmbeddings
-        self.recognizer = nlRecognizer
-        self.availableSpellLanguages = available
-        lock.unlock()
     }
 
     public func assess(
@@ -136,8 +156,8 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
         let lower = word.lowercased()
         guard lower.count >= 2 else { return .empty }
 
-        // Ensure initialized lazily if warmUp wasn't awaited yet.
-        ensureInitialized()
+        // Ensure pure NaturalLanguage embeddings & recognizer are initialized without race.
+        ensureNLInitialized()
 
         let knownWord = isKnownSystemWord(lower, language: language)
         let closeTypo: Bool
@@ -162,21 +182,103 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
 
     // MARK: - Internal Lookups
 
-    private func ensureInitialized() {
+    private func ensureNLInitialized() {
         lock.lock()
-        let needsInit = !isWarmedUp
+        let ready = isNLInitialized
         lock.unlock()
-        if needsInit {
-            warmUp()
+        if ready { return }
+
+        nlInitLock.lock()
+        defer { nlInitLock.unlock() }
+
+        lock.lock()
+        let alreadyReady = isNLInitialized
+        lock.unlock()
+        if alreadyReady { return }
+
+        // Load on-device neural word embeddings (instant in-process lookup where available).
+        var loadedEmbeddings: [SupportedLanguage: NLEmbedding] = [:]
+        for lang in SupportedLanguage.allCases {
+            if let emb = NLEmbedding.wordEmbedding(for: Self.nlLanguage(for: lang)) {
+                loadedEmbeddings[lang] = emb
+            }
         }
+
+        let nlRecognizer = NLLanguageRecognizer()
+        nlRecognizer.languageConstraints = SupportedLanguage.allCases.map(Self.nlLanguage(for:))
+
+        lock.lock()
+        self.embeddings = loadedEmbeddings
+        self.recognizer = nlRecognizer
+        self.isNLInitialized = true
+        lock.unlock()
+    }
+
+    private func loadAvailableSpellLanguagesIfNeeded() -> Set<String> {
+        lock.lock()
+        if availableSpellLanguagesLoaded {
+            let langs = availableSpellLanguages
+            lock.unlock()
+            return langs
+        }
+        lock.unlock()
+
+        spellLock.lock()
+        let available = Set(NSSpellChecker.shared.availableLanguages)
+        spellLock.unlock()
+
+        lock.lock()
+        self.availableSpellLanguages = available
+        self.availableSpellLanguagesLoaded = true
+        lock.unlock()
+        return available
+    }
+
+    private func isInSpellCheckerCooldown() -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let coolingDown = now < spellCheckerCooldownUntil
+        lock.unlock()
+        return coolingDown
+    }
+
+    private func tripSpellCheckerCooldown(now: CFAbsoluteTime) {
+        let cooldownTarget = now + Self.spellCooldownDurationSeconds
+        lock.lock()
+        if cooldownTarget > spellCheckerCooldownUntil {
+            spellCheckerCooldownUntil = cooldownTarget
+        }
+        lock.unlock()
+    }
+
+    private func performSpellCheck(word: String, langCode: String) -> (isValid: Bool, stalled: Bool) {
+        let start = CFAbsoluteTimeGetCurrent()
+        spellLock.lock()
+        let range = NSSpellChecker.shared.checkSpelling(
+            of: word,
+            startingAt: 0,
+            language: langCode,
+            wrap: false,
+            inSpellDocumentWithTag: 0,
+            wordCount: nil
+        )
+        spellLock.unlock()
+        let end = CFAbsoluteTimeGetCurrent()
+
+        let stalled = (end - start) > Self.spellStallThresholdSeconds
+        if stalled {
+            tripSpellCheckerCooldown(now: end)
+        }
+        return (range.location == NSNotFound, stalled)
     }
 
     private func isKnownSystemWord(_ lower: String, language: SupportedLanguage) -> Bool {
-        // 1. Fast O(1) check against in-process Apple neural word embedding (~0.01ms).
+        let key = CacheKey(word: lower, language: language)
+
+        // 1. Fast O(1) check against in-process Apple neural word embedding (~0.01ms) and cache.
         lock.lock()
         let embedding = embeddings[language]
-        let cached = spellCache[CacheKey(word: lower, language: language)]
-        let available = availableSpellLanguages
+        let cached = spellCache[key]
         lock.unlock()
 
         if let embedding, embedding.contains(lower) {
@@ -186,21 +288,20 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
             return cached
         }
 
+        // Circuit breaker: skip AppleSpell XPC immediately if a recent stall tripped cooldown.
+        if isInSpellCheckerCooldown() {
+            return false
+        }
+
         // 2. Full macOS system dictionary via NSSpellChecker (~0.2-0.5ms, then cached).
+        let available = loadAvailableSpellLanguagesIfNeeded()
         let langCode = language.tisLanguageCode
         guard available.contains(langCode) else {
             return false
         }
 
-        let range = NSSpellChecker.shared.checkSpelling(
-            of: lower,
-            startingAt: 0,
-            language: langCode,
-            wrap: false,
-            inSpellDocumentWithTag: 0,
-            wordCount: nil
-        )
-        var isValid = (range.location == NSNotFound)
+        let result = performSpellCheck(word: lower, langCode: langCode)
+        var isValid = result.isValid
 
         // Guard against macOS Hebrew spellchecker edge case where non-final forms at word end
         // or pure gibberish can occasionally pass unflagged.
@@ -210,12 +311,15 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
             }
         }
 
-        lock.lock()
-        if spellCache.count >= maxCacheEntries {
-            spellCache.removeAll(keepingCapacity: true)
+        // Never cache false negatives produced during an XPC timeout/stall.
+        if !result.stalled || isValid {
+            lock.lock()
+            if spellCache.count >= maxCacheEntries {
+                spellCache.removeAll(keepingCapacity: true)
+            }
+            spellCache[key] = isValid
+            lock.unlock()
         }
-        spellCache[CacheKey(word: lower, language: language)] = isValid
-        lock.unlock()
 
         return isValid
     }
@@ -228,21 +332,34 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
             lock.unlock()
             return cached
         }
-        let available = availableSpellLanguages
         lock.unlock()
 
+        if isInSpellCheckerCooldown() {
+            return false
+        }
+
+        let available = loadAvailableSpellLanguagesIfNeeded()
         let langCode = language.tisLanguageCode
         guard available.contains(langCode) else {
             return false
         }
 
         let nsRange = NSRange(location: 0, length: lower.utf16.count)
+        let start = CFAbsoluteTimeGetCurrent()
+        spellLock.lock()
         let guesses = NSSpellChecker.shared.guesses(
             forWordRange: nsRange,
             in: lower,
             language: langCode,
             inSpellDocumentWithTag: 0
         ) ?? []
+        spellLock.unlock()
+        let end = CFAbsoluteTimeGetCurrent()
+
+        let stalled = (end - start) > Self.spellStallThresholdSeconds
+        if stalled {
+            tripSpellCheckerCooldown(now: end)
+        }
 
         // A word is protected by the Typo Shield only if macOS suggests a real correction within
         // Damerau-Levenshtein distance 1 (single transposition, insertion, deletion, or substitution)
@@ -253,12 +370,14 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
             return Self.damerauLevenshteinDistance(lower, normalizedGuess) <= 1
         }
 
-        lock.lock()
-        if typoCache.count >= maxCacheEntries {
-            typoCache.removeAll(keepingCapacity: true)
+        if !stalled || hasDistanceOneGuess {
+            lock.lock()
+            if typoCache.count >= maxCacheEntries {
+                typoCache.removeAll(keepingCapacity: true)
+            }
+            typoCache[key] = hasDistanceOneGuess
+            lock.unlock()
         }
-        typoCache[key] = hasDistanceOneGuess
-        lock.unlock()
 
         return hasDistanceOneGuess
     }
@@ -276,12 +395,25 @@ public final class AppleLinguisticOracle: LinguisticOracle, @unchecked Sendable 
         let targetNL = Self.nlLanguage(for: language)
 
         lock.lock()
-        defer { lock.unlock() }
-        guard let recognizer else { return 0.0 }
-
-        recognizer.reset()
-        recognizer.processString(phrase)
-        let hypotheses = recognizer.languageHypotheses(withMaximum: 8)
+        let hypotheses: [NLLanguage: Double]
+        if let cached = mlCache[phrase] {
+            hypotheses = cached
+        } else {
+            guard let recognizer else {
+                lock.unlock()
+                return 0.0
+            }
+            recognizer.reset()
+            recognizer.processString(phrase)
+            let computed = recognizer.languageHypotheses(withMaximum: 8)
+            if mlCache.count >= maxCacheEntries {
+                mlCache.removeAll(keepingCapacity: true)
+            }
+            mlCache[phrase] = computed
+            mlRecognizerEvaluationCountStorage += 1
+            hypotheses = computed
+        }
+        lock.unlock()
 
         let targetProb = hypotheses[targetNL] ?? 0.0
         var total = 0.0

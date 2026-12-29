@@ -1,7 +1,8 @@
 .PHONY: help build test app release universal dist dist-universal install-cli run clean
 
 SHELL := /bin/zsh
-VERSION := $(shell cat VERSION 2>/dev/null || echo 0.6.0)
+VERSION := $(shell cat VERSION)
+APP_BUNDLE ?= $(CURDIR)/build/Switcher.app
 DEV_DIR := $(shell xcode-select -p 2>/dev/null)
 CLT_TESTING_PLUGIN := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
 
@@ -38,8 +39,18 @@ dist-universal: ## Package Universal (arm64 + x86_64) release ZIP + DMG + SHA256
 	./scripts/package-release.sh --universal
 
 install-cli: ## Symlink Switcher CLI into ~/.local/bin/switcher
-	@mkdir -p "$(HOME)/.local/bin"
-	@ln -sf "$(CURDIR)/build/Switcher.app/Contents/MacOS/Switcher" "$(HOME)/.local/bin/switcher"
+	@set -e; \
+	if [[ ! -x "$(APP_BUNDLE)/Contents/MacOS/Switcher" ]]; then \
+		echo "Build the app with 'make release' or specify APP_BUNDLE=/Applications/Switcher.app." >&2; \
+		exit 1; \
+	fi; \
+	cli="$(HOME)/.local/bin/switcher"; \
+	if [[ -e "$$cli" && ! -L "$$cli" ]]; then \
+		echo "Refusing to replace an existing file at $$cli." >&2; \
+		exit 1; \
+	fi; \
+	mkdir -p "$(HOME)/.local/bin"; \
+	ln -sfn "$$(cd "$(APP_BUNDLE)" && pwd -P)/Contents/MacOS/Switcher" "$$cli"
 	@echo "Installed CLI symlink: $(HOME)/.local/bin/switcher"
 	@echo "Ensure $(HOME)/.local/bin is in your PATH, then run: switcher doctor"
 

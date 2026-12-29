@@ -31,7 +31,13 @@ let package = Package(
         .executableTarget(
             name: "Switcher",
             dependencies: ["SwitcherCore"],
-            path: "Sources/Switcher"
+            path: "Sources/Switcher",
+            resources: [.copy("../../VERSION")]
+        ),
+        .testTarget(
+            name: "SwitcherTests",
+            dependencies: ["Switcher", "SwitcherCore"],
+            path: "Tests/SwitcherTests"
         ),
         .testTarget(
             name: "SwitcherCoreTests",

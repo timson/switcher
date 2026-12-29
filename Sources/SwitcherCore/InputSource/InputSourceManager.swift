@@ -34,7 +34,23 @@ public final class InputSourceManager: ObservableObject {
     public var onLayoutDidChange: ((SupportedLanguage?) -> Void)?
 
     private var layoutDataBySourceID: [String: Data] = [:]
+    private var liveSourceByID: [String: TISInputSource] = [:]
+    private var primaryLiveSourceByLanguage: [SupportedLanguage: TISInputSource] = [:]
     nonisolated(unsafe) private var notificationObservers: [NSObjectProtocol] = []
+
+    private var selectSource: ((InputSourceDescriptor) -> Bool)?
+
+    /// Isolated input sources for testing and previews. No TIS observers or system writes.
+    init(sources: [InputSourceDescriptor], selected: InputSourceDescriptor,
+         select: @escaping (InputSourceDescriptor) -> Bool) {
+        enabledSources = sources
+        for source in sources {
+            if let language = source.language { sourcesByLanguage[language, default: []].append(source) }
+        }
+        currentSource = selected
+        currentLanguage = selected.language
+        selectSource = select
+    }
 
     public init() {
         refresh()
@@ -56,20 +72,31 @@ public final class InputSourceManager: ObservableObject {
     /// Re-reads enabled keyboard input sources, caches their `UCKeyboardLayout` data for Phase 2
     /// multi-layout projection, and refreshes the currently selected input source from TIS.
     public func refresh() {
+        guard selectSource == nil else { return }
         let liveEnabled = fetchLiveEnabledKeyboardSources()
         var descriptors: [InputSourceDescriptor] = []
         var cachedLayouts: [String: Data] = [:]
+        var cachedLiveByID: [String: TISInputSource] = [:]
+        var cachedPrimaryByLang: [SupportedLanguage: TISInputSource] = [:]
 
         for liveSource in liveEnabled {
             guard let descriptor = Self.describe(source: liveSource) else { continue }
             descriptors.append(descriptor)
+            cachedLiveByID[descriptor.id] = liveSource
+            if let lang = descriptor.language, cachedPrimaryByLang[lang] == nil {
+                cachedPrimaryByLang[lang] = liveSource
+            }
             if let uchrData = Self.unicodeKeyLayoutData(liveSource) {
                 cachedLayouts[descriptor.id] = uchrData
             }
         }
 
-        self.enabledSources = descriptors
+        if self.enabledSources != descriptors {
+            self.enabledSources = descriptors
+        }
         self.layoutDataBySourceID = cachedLayouts
+        self.liveSourceByID = cachedLiveByID
+        self.primaryLiveSourceByLanguage = cachedPrimaryByLang
 
         var grouped: [SupportedLanguage: [InputSourceDescriptor]] = [:]
         for descriptor in descriptors {
@@ -77,7 +104,9 @@ public final class InputSourceManager: ObservableObject {
                 grouped[lang, default: []].append(descriptor)
             }
         }
-        self.sourcesByLanguage = grouped
+        if self.sourcesByLanguage != grouped {
+            self.sourcesByLanguage = grouped
+        }
 
         updateCurrentInputSource()
     }
@@ -85,11 +114,14 @@ public final class InputSourceManager: ObservableObject {
     /// Builds a `KeycodeLayoutMapper` backed by the live `UCKeyboardLayout` bytes of the user's
     /// enabled EN/RU/HE macOS input sources (automatically adapting to Russian Phonetic, Russian PC,
     /// Hebrew QWERTY, etc.), with static ANSI fallbacks.
-    public func makeKeycodeMapper(preferredSourceIDs: [String: String] = [:]) -> KeycodeLayoutMapper {
+    public func makeKeycodeMapper(
+        preferredSourceIDs: [String: String] = [:],
+        sources: [SupportedLanguage: [InputSourceDescriptor]]? = nil
+    ) -> KeycodeLayoutMapper {
         var mappingSources: [SupportedLanguage: LayoutMappingSource] = [:]
 
         for language in SupportedLanguage.allCases {
-            let candidates = sourcesByLanguage[language] ?? []
+            let candidates = (sources ?? sourcesByLanguage)[language] ?? []
             let preferredID = preferredSourceIDs[language.rawValue]
             let chosen = candidates.first(where: { $0.id == preferredID }) ?? candidates.first
 
@@ -119,6 +151,16 @@ public final class InputSourceManager: ObservableObject {
         _ language: SupportedLanguage,
         preferredSourceID: String? = nil
     ) -> Bool {
+        if let selectSource {
+            let candidates = sourcesByLanguage[language] ?? []
+            guard let source = candidates.first(where: { $0.id == preferredSourceID }) ?? candidates.first,
+                  selectSource(source) else { return false }
+            let changed = currentSource != source
+            currentSource = source
+            currentLanguage = language
+            if changed { onLayoutDidChange?(language) }
+            return true
+        }
         guard let targetSource = resolveLiveInputSource(
             for: language,
             preferredSourceID: preferredSourceID
@@ -127,9 +169,20 @@ public final class InputSourceManager: ObservableObject {
             return false
         }
 
-        let status = TISSelectInputSource(targetSource)
+        var status = TISSelectInputSource(targetSource)
+        if status != noErr {
+            // Cached TISInputSource handle may be stale; refresh once and retry.
+            refresh()
+            if let refreshedSource = resolveLiveInputSource(
+                for: language,
+                preferredSourceID: preferredSourceID
+            ) {
+                status = TISSelectInputSource(refreshedSource)
+            }
+        }
+
         if status == noErr {
-            lastSwitchError = nil
+            if lastSwitchError != nil { lastSwitchError = nil }
             updateCurrentInputSource()
             return true
         } else {
@@ -141,15 +194,29 @@ public final class InputSourceManager: ObservableObject {
     /// Switches directly to a specific macOS Input Source ID (e.g., `com.apple.keylayout.Russian-Phonetic`).
     @discardableResult
     public func selectInputSource(withID sourceID: String) -> Bool {
-        let liveSources = fetchLiveEnabledKeyboardSources()
-        guard let match = liveSources.first(where: { Self.stringProperty($0, key: kTISPropertyInputSourceID) == sourceID }) else {
+        var match = liveSourceByID[sourceID]
+        if match == nil {
+            refresh()
+            match = liveSourceByID[sourceID]
+                ?? fetchLiveEnabledKeyboardSources().first(where: { Self.stringProperty($0, key: kTISPropertyInputSourceID) == sourceID })
+        }
+
+        guard let resolvedMatch = match else {
             lastSwitchError = "Input source \(sourceID) is not currently enabled."
             return false
         }
 
-        let status = TISSelectInputSource(match)
+        var status = TISSelectInputSource(resolvedMatch)
+        if status != noErr {
+            refresh()
+            if let refreshedMatch = liveSourceByID[sourceID]
+                ?? fetchLiveEnabledKeyboardSources().first(where: { Self.stringProperty($0, key: kTISPropertyInputSourceID) == sourceID }) {
+                status = TISSelectInputSource(refreshedMatch)
+            }
+        }
+
         if status == noErr {
-            lastSwitchError = nil
+            if lastSwitchError != nil { lastSwitchError = nil }
             updateCurrentInputSource()
             return true
         } else {
@@ -209,18 +276,22 @@ public final class InputSourceManager: ObservableObject {
 
     private func updateCurrentInputSource() {
         guard let currentUnmanaged = TISCopyCurrentKeyboardInputSource() else {
-            currentSource = nil
-            currentLanguage = nil
+            if currentSource != nil { currentSource = nil }
+            if currentLanguage != nil { currentLanguage = nil }
             return
         }
         let tisSource = currentUnmanaged.takeRetainedValue()
         let descriptor = Self.describe(source: tisSource)
-        let previousLanguage = currentLanguage
+        let previousID = currentSource?.id
 
-        self.currentSource = descriptor
-        self.currentLanguage = descriptor?.language
+        if self.currentSource != descriptor {
+            self.currentSource = descriptor
+        }
+        if self.currentLanguage != descriptor?.language {
+            self.currentLanguage = descriptor?.language
+        }
 
-        if previousLanguage != self.currentLanguage {
+        if previousID != descriptor?.id {
             onLayoutDidChange?(self.currentLanguage)
         }
     }
@@ -229,16 +300,29 @@ public final class InputSourceManager: ObservableObject {
         for language: SupportedLanguage,
         preferredSourceID: String?
     ) -> TISInputSource? {
+        // O(1) cached lookup populated during `refresh()` (zero `TISCreateInputSourceList` calls on hot path).
+        if let preferredSourceID, sourcesByLanguage[language]?.contains(where: { $0.id == preferredSourceID }) == true,
+           let cachedPreferred = liveSourceByID[preferredSourceID] {
+            return cachedPreferred
+        }
+        if let cachedPrimary = primaryLiveSourceByLanguage[language] {
+            return cachedPrimary
+        }
+
+        // Cache miss fallback: query TIS directly.
         let enabled = fetchLiveEnabledKeyboardSources()
 
         // 1. Exact user-preferred source ID if it matches an enabled source.
         if let preferredSourceID,
-           let preferred = enabled.first(where: { Self.stringProperty($0, key: kTISPropertyInputSourceID) == preferredSourceID }) {
+           let preferred = enabled.first(where: { Self.stringProperty($0, key: kTISPropertyInputSourceID) == preferredSourceID
+               && Self.describe(source: $0)?.language == language }) {
+            liveSourceByID[preferredSourceID] = preferred
             return preferred
         }
 
         // 2. First enabled keyboard source matching this language.
         if let matchingEnabled = enabled.first(where: { Self.describe(source: $0)?.language == language }) {
+            primaryLiveSourceByLanguage[language] = matchingEnabled
             return matchingEnabled
         }
 

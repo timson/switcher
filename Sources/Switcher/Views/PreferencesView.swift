@@ -175,7 +175,7 @@ struct PreferencesView: View {
                     set: { controller.launchAtLogin = $0 }
                 ))
 
-                Toggle("Auto-English in Spotlight, Raycast, Alfred & URL/Search bars", isOn: Binding(
+                Toggle("Auto-English in Spotlight, Raycast, Alfred & URL/Search bars (allows RU/EN search)", isOn: Binding(
                     get: { controller.settings.autoEnglishInLaunchersAndSearch },
                     set: { controller.settings.autoEnglishInLaunchersAndSearch = $0 }
                 ))
@@ -228,7 +228,7 @@ struct PreferencesView: View {
 
             Section("Privacy & Updates") {
                 Label {
-                    Text("100% offline during typing. Password fields (Secure Input) and password managers are strictly ignored. Update checks run only when clicked.")
+                    Text("Detection runs locally. Secure Input and supported password managers are excluded. Learning saves words from undos and manual conversions in preferences. The optional inspector keeps up to eight words in memory. Update checks contact GitHub only when clicked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } icon: {
@@ -477,7 +477,7 @@ struct PreferencesView: View {
                     onClear: { controller.settings.customConvertShortcut = nil }
                 )
 
-                Picker("Text Injection Method", selection: Binding(
+                Picker("Selected Text Insertion", selection: Binding(
                     get: { controller.settings.textInjectionMethod },
                     set: { controller.settings.textInjectionMethod = $0 }
                 )) {
@@ -485,6 +485,9 @@ struct PreferencesView: View {
                         Text(method.title).tag(method)
                     }
                 }
+                Text("Automatic edits, undo and unselected words require direct Accessibility replacement. Paste temporarily puts your converted selection on the clipboard.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Undo Last Auto-Switch") {
@@ -678,7 +681,7 @@ struct PreferencesView: View {
         Form {
             Section {
                 HStack(spacing: 6) {
-                    TextField("Never auto-switch word (name, brand, slang)", text: $controller.customWhitelistWord)
+                    TextField("Never auto-switch word or *.suffix (e.g. *.lan)", text: $controller.customWhitelistWord)
                         .textFieldStyle(.roundedBorder)
                     Button("Add") {
                         controller.adaptiveLearner.addPermanentIgnoredWord(controller.customWhitelistWord)
@@ -722,6 +725,44 @@ struct PreferencesView: View {
                     }
                 }
 
+                let learnedSuffixes = controller.adaptiveLearner.learnedProtectedSuffixes.sorted()
+                ForEach(learnedSuffixes, id: \.self) { suffix in
+                    HStack {
+                        Text("*.\(suffix)")
+                            .font(.system(.body, design: .monospaced))
+                        Spacer()
+                        Text("Learned *.suffix")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Button(role: .destructive) {
+                            controller.adaptiveLearner.removeLearnedProtectedSuffix(suffix)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                let learnedPrefixes = controller.adaptiveLearner.learnedProtectedPrefixes.sorted()
+                ForEach(learnedPrefixes, id: \.self) { prefix in
+                    HStack {
+                        Text("\(prefix)*")
+                            .font(.system(.body, design: .monospaced))
+                        Spacer()
+                        Text("Learned prefix*")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Button(role: .destructive) {
+                            controller.adaptiveLearner.removeLearnedProtectedPrefix(prefix)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 let learnedRules = controller.adaptiveLearner.learnedSwitchRules.sorted { $0.key < $1.key }
                 ForEach(learnedRules, id: \.key) { token, lang in
                     HStack {
@@ -741,7 +782,33 @@ struct PreferencesView: View {
                     }
                 }
 
-                if !controller.sessionIgnoredWords.isEmpty || !permanentWords.isEmpty || !learnedRules.isEmpty {
+                let activeAppMargins = controller.adaptiveLearner.perAppMarginBonus
+                    .filter { $0.value > 0.001 }
+                    .sorted { $0.key < $1.key }
+                ForEach(activeAppMargins, id: \.key) { bundleID, bonus in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(bundleID)
+                                .font(.system(.caption, design: .monospaced))
+                            Text("Adaptive App Shield (+\(String(format: "%.2f", bonus)))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Reset") {
+                            controller.adaptiveLearner.resetPerAppMargin(for: bundleID)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                let hasAnyLearned = !permanentWords.isEmpty
+                    || !learnedSuffixes.isEmpty
+                    || !learnedPrefixes.isEmpty
+                    || !learnedRules.isEmpty
+                    || !activeAppMargins.isEmpty
+
+                if !controller.sessionIgnoredWords.isEmpty || hasAnyLearned {
                     HStack {
                         if !controller.sessionIgnoredWords.isEmpty {
                             Button("Clear Session Ignores (\(controller.sessionIgnoredWords.count))") {
@@ -750,7 +817,7 @@ struct PreferencesView: View {
                             .controlSize(.small)
                         }
                         Spacer()
-                        if !permanentWords.isEmpty || !learnedRules.isEmpty {
+                        if hasAnyLearned {
                             Button("Clear All Learned", role: .destructive) {
                                 controller.adaptiveLearner.clearAllLearnedData()
                             }
@@ -761,7 +828,7 @@ struct PreferencesView: View {
             } header: {
                 Text("Adaptive Personal Dictionary")
             } footer: {
-                Text("Undoing the same auto-switch twice permanently whitelists that word. Manually converting the same word twice teaches Switcher to auto-convert it.")
+                Text("Undoing the same auto-switch twice permanently whitelists that word. Undoing 2+ tokens sharing a suffix (*.ext) or prefix (name*) automatically learns the pattern.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
