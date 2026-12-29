@@ -37,15 +37,36 @@ final class AccessibilityEditor: FocusedTextEditor {
         guard attribute(kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole else { return nil }
     }
 
+    /// Some terminal and Chromium views expose only their window, or no AX
+    /// element. Never treat an explicit mismatch or secure field as missing AX.
+    static func inlineField(pid: pid_t, word: String) -> InlineWordEdit.Field {
+        guard !IsSecureEventInputEnabled() else { return .blocked }
+        guard let element = focusedField() else { return .opaque }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return .blocked }
+        let editor = AccessibilityEditor(field: element, pid: pid)
+        guard editor.attribute(kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole else { return .blocked }
+        guard let range = editor.selection else { return .opaque }
+        guard range.length == 0, range.location >= word.utf16.count else { return .blocked }
+        let typed = NSRange(location: range.location - word.utf16.count, length: word.utf16.count)
+        guard let actual = editor.text(in: typed) else { return .opaque }
+        return actual.utf16.elementsEqual(word.utf16) ? .editable : .blocked
+    }
+
+    private init(field: AXUIElement, pid: pid_t) {
+        self.field = field
+        self.pid = pid
+    }
+
     private static func focusedField() -> AXUIElement? {
         guard !IsSecureEventInputEnabled() else { return nil }
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.012)
+        AXUIElementSetMessagingTimeout(system, 0.04)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let element = value as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.012)
+        AXUIElementSetMessagingTimeout(element, 0.025)
         return element
     }
 
@@ -121,14 +142,7 @@ final class AccessibilityEditor: FocusedTextEditor {
             pasteRevision = revision
         } else {
             // A single Unicode event replaces the selection without interleaving characters.
-            var units = Array(text.utf16)
-            for event in [down, up] {
-                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-                var actual = 0
-                var check = [UniChar](repeating: 0, count: units.count)
-                event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &actual, unicodeString: &check)
-                guard actual == units.count, check == units else { return .unavailable }
-            }
+            guard down.setVerifiedKeyboardText(text), up.setVerifiedKeyboardText(text) else { return .unavailable }
         }
         guard isFocused, selection == original else { return .unavailable }
         if let pasteRevision, NSPasteboard.general.changeCount != pasteRevision { return .unavailable }

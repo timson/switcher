@@ -84,16 +84,16 @@ public final class RetroactiveCorrector {
         onComplete: @escaping Completion
     ) -> Bool {
         let inlineDeadline = now() + .milliseconds(50)
+        let suffix = nativeBoundary?.literalSuffix ?? ""
         guard !isInjecting, !expectedText.isEmpty, !replacementText.isEmpty,
               let editor = anchor?.editor ?? focusedEditor(), editor.isFocused,
               let range = editor.selection, range.location >= 0, range.location != NSNotFound,
               anchor == nil || anchor?.caret == range.location,
-              selection ? range.length == expectedText.utf16.count : range.length == 0 else {
+              selection ? range.length == expectedText.utf16.count : (range.length == 0 || !suffix.isEmpty) else {
             onComplete(.cancelled)
             return false
         }
 
-        let suffix = nativeBoundary?.literalSuffix ?? ""
         let actionKey = nativeBoundary != nil && suffix.isEmpty
         guard !actionKey || (nativeBoundary?.reason == .newline || nativeBoundary?.reason == .tab) else {
             onComplete(.cancelled)
@@ -107,7 +107,9 @@ public final class RetroactiveCorrector {
             onComplete(.cancelled)
             return false
         }
-        let original = NSRange(location: range.location + suffix.utf16.count, length: range.length)
+        // The native separator replaces any highlighted browser autocomplete
+        // suffix. Require the resulting caret to collapse before touching text.
+        let original = NSRange(location: range.location + suffix.utf16.count, length: selection ? range.length : 0)
         let target = NSRange(location: start, length: expected.utf16.count)
         let updated = NSRange(location: start, length: replacement.utf16.count)
         let revision = generation
@@ -193,11 +195,14 @@ public final class RetroactiveCorrector {
 
         if suffix.isEmpty { return apply() }
         operation = Task { @MainActor [weak self] in
-            // Wait only while the target still contains the exact pre-boundary caret.
-            for _ in 0..<5 {
-                try? await Task.sleep(for: .milliseconds(3))
+            // Browser accessibility trees can lag behind the native Space.
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(4))
                 guard let self, self.generation == revision else { return }
-                if !editor.isFocused || editor.selection != range { break }
+                guard editor.isFocused else { self.finish(.cancelled); return }
+                let current = editor.selection
+                if current == original { break }
+                if let current, current != range { self.finish(.cancelled); return }
             }
             _ = apply()
         }

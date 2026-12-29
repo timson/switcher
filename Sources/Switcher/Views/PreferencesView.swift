@@ -485,7 +485,7 @@ struct PreferencesView: View {
                         Text(method.title).tag(method)
                     }
                 }
-                Text("Automatic edits, undo and unselected words require direct Accessibility replacement. Paste temporarily puts your converted selection on the clipboard.")
+                Text("Herdr, Codex and Firefox can correct a word on Space using keystrokes. Quick undo requires a verified Accessibility edit. Paste temporarily puts your converted selection on the clipboard.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -115,11 +115,11 @@ private final class Editor {
         return false
     }
 
-    func type(_ string: String) {
+    func type(_ string: String, on layout: StaticLayoutProfile = .englishUS) {
         for ch in string {
             if ch == " " { key(Key.space, " "); continue }
             guard let code = (UInt16(0)...UInt16(50)).first(where: {
-                StaticLayoutProfile.englishUS.character(forKeyCode: $0, shifted: ch.isUppercase) == String(ch)
+                layout.character(forKeyCode: $0, shifted: ch.isUppercase) == String(ch)
             }) else { Issue.record("Unknown test key"); return }
             key(code, String(ch), ch.isUppercase ? .shift : [])
         }
@@ -178,6 +178,40 @@ struct ControllerTests {
             #expect(e.first.text == input)
             #expect(e.controller.currentLanguage == .english)
             #expect(!e.controller.canUndoLastAutoSwitch)
+        }
+    }
+
+    @Test("Space replaces a highlighted browser suggestion before correcting the typed prefix")
+    func browserCompletion() async throws {
+        let e = Editor()
+        defer { e.cleanup() }
+        e.controller.activateApp(bundleID: "org.mozilla.firefox", name: "Firefox")
+        e.type("ghbdtn")
+        e.first.insert("suggestion")
+        e.first.range = NSRange(location: 6, length: 10)
+        #expect(!e.key(Key.space, " "))
+        try await e.settle()
+        #expect(e.first.text == "привет ")
+        #expect(e.controller.currentLanguage == .russian)
+        #expect(e.controller.canUndoLastAutoSwitch)
+    }
+
+    @Test("Immediate Space preserves the last letter and never rewrites correctly typed now")
+    func fastWords() async throws {
+        for (layout, input, output) in [
+            (StaticLayoutProfile.englishUS, "now ", "now "),
+            (.englishUS, "ghbdtn ", "привет "),
+            (.russianStandard, "тщц ", "now ")
+        ] {
+            let e = Editor()
+            defer { e.cleanup() }
+            e.controller.activateApp(bundleID: "org.mozilla.firefox", name: "Firefox")
+            e.controller.selectLanguage(layout.language)
+            e.type(input, on: layout)
+            try await e.settle()
+            #expect(e.first.text == output)
+            #expect(e.first.writes == (input == output ? 0 : 1))
+            #expect(e.first.range == NSRange(location: output.utf16.count, length: 0))
         }
     }
 

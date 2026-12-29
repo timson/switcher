@@ -215,7 +215,8 @@ public struct DotfilesConfigStore: Sendable {
     public let configURL: URL
 
     public static var applicationDefaults: UserDefaults {
-        UserDefaults(suiteName: "com.switcher.app") ?? .standard
+        if Bundle.main.bundleIdentifier == "com.switcher.app" { return .standard }
+        return UserDefaults(suiteName: "com.switcher.app") ?? .standard
     }
 
     public init(configURL: URL? = nil) {

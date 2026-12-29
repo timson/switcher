@@ -125,6 +125,13 @@ public final class GlobalKeyMonitor {
     nonisolated(unsafe) private var globalMouseMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
     private var wordBuffer = WordBuffer()
+    private var wordOwner: pid_t?
+    // Only printable keys from the current word. Hardware state queried later
+    // can already reflect releases queued *after* the Space being processed.
+    private(set) var heldWordKeys: Set<UInt16> = []
+    private var tapProxy: CGEventTapProxy?
+    public var usesGravePrefix = false
+    private var awaitingPrefixKey = false
     private var protectedContextActive = false
     private var doubleTapDetector = DoubleTapShiftDetector()
     private var modifierTriggerDetector = ModifierTriggerDetector()
@@ -158,6 +165,7 @@ public final class GlobalKeyMonitor {
         // Only intercept keyboard events in the active `.defaultTap` so macOS mouse clicks never wait on Switcher.
         let eventMask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.keyUp.rawValue) |
             (1 << CGEventType.flagsChanged.rawValue)
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
@@ -208,6 +216,8 @@ public final class GlobalKeyMonitor {
         if reason != .space && reason != .tab && reason != .punctuation {
             isInsideInlineCode = false
         }
+        clearWordTracking()
+        awaitingPrefixKey = false
         let result = wordBuffer.reset(reason: reason)
         if case .discarded = result {
             emitBufferUpdateIfNeeded()
@@ -221,6 +231,11 @@ public final class GlobalKeyMonitor {
         doubleTapDetector.reset()
         modifierTriggerDetector.reset()
         resetBuffer(reason: reason)
+    }
+
+    private func clearWordTracking() {
+        wordOwner = nil
+        heldWordKeys.removeAll(keepingCapacity: true)
     }
 
     private func refreshProtectedContext() {
@@ -290,10 +305,11 @@ public final class GlobalKeyMonitor {
         case secureInput
         case flagsChanged(keyCode: UInt16, modifiers: KeyModifierFlags)
         case keyDown(keyCode: UInt16, modifiers: KeyModifierFlags, isAutoRepeat: Bool, character: String?)
+        case keyUp(keyCode: UInt16)
         case other
     }
 
-    private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
+    private static let eventTapCallback: CGEventTapCallBack = { proxy, type, event, userInfo in
         guard let userInfo else {
             return Unmanaged.passUnretained(event)
         }
@@ -303,8 +319,13 @@ public final class GlobalKeyMonitor {
         let captured = extractCapturedEvent(type: type, event: event, monitor: monitor)
 
         // The tap is installed on `CFRunLoopGetMain()`, so callbacks run synchronously on the main actor.
+        let address = UInt(bitPattern: proxy)
         let shouldConsume = MainActor.assumeIsolated {
-            monitor.handleCapturedEvent(captured)
+            // The proxy is valid only on this callback stack.
+            let saved = monitor.tapProxy
+            monitor.tapProxy = CGEventTapProxy(bitPattern: address)
+            defer { monitor.tapProxy = saved }
+            return monitor.handleCapturedEvent(captured)
         }
         return shouldConsume ? nil : Unmanaged.passUnretained(event)
     }
@@ -330,6 +351,9 @@ public final class GlobalKeyMonitor {
         }
 
         switch type {
+        case .keyUp:
+            return .keyUp(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)))
+
         case .flagsChanged:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let modifiers = convertModifiers(event.flags)
@@ -404,9 +428,18 @@ public final class GlobalKeyMonitor {
                 character: character
             )
 
+        case .keyUp(let keyCode):
+            handleKeyUp(keyCode: keyCode)
+            return false
+
         case .other:
             return false
         }
+    }
+
+    /// Releasing a letter must not interrupt a pending edit or consume the release.
+    func handleKeyUp(keyCode: UInt16) {
+        heldWordKeys.remove(keyCode)
     }
 
     private func clearSecureInputFlagIfNeeded() {
@@ -517,6 +550,28 @@ public final class GlobalKeyMonitor {
         ))
     }
 
+    /// Send ordered key events before the original Space leaves this event tap.
+    /// There is no asynchronous delete phase and no synthetic boundary to replay.
+    public func replaceAtCurrentSpace(
+        word: CommittedWord, replacement: String, boundary: BoundaryKeystroke, bundleID: String?,
+        selectLayout: () -> Bool
+    ) -> Bool {
+        guard let proxy = tapProxy, let owner = wordOwner,
+              let bundleID, InlineWordEdit.supportedApps.contains(bundleID),
+              !isPaused, !protectedContextActive, !IsSecureEventInputEnabled(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier == owner, app.bundleIdentifier == bundleID else { return false }
+        let field = AccessibilityEditor.inlineField(pid: owner, word: word.text)
+        guard InlineWordEdit.accepts(app: bundleID, field: field, word: word,
+                                     replacement: replacement, boundary: boundary),
+              let events = InlineWordEdit.events(app: bundleID, word: word, replacement: replacement,
+                                                 heldKeys: heldWordKeys),
+              wordOwner == owner, app.isActive, !IsSecureEventInputEnabled(),
+              selectLayout(), app.isActive, !IsSecureEventInputEnabled() else { return false }
+        for event in events { event.tapPostEvent(proxy) }
+        return true
+    }
+
     private func processKeyDown(
         keyCode: UInt16,
         modifiers: KeyModifierFlags,
@@ -577,6 +632,17 @@ public final class GlobalKeyMonitor {
             return false
         }
 
+        // Herdr consumes a grave prefix and its command key as a shortcut.
+        // They are not Markdown and must not suppress all subsequent detection.
+        let gravePrefix = keyCode == 50 && character == "`"
+            && modifiers.isDisjoint(with: [.shift, .control, .command, .option])
+        if usesGravePrefix && (awaitingPrefixKey || gravePrefix) {
+            let starting = !awaitingPrefixKey
+            resetBuffer(reason: .shortcut)
+            awaitingPrefixKey = starting
+            return false
+        }
+
         // Track inline Markdown backticks (`...`) so code snippets in Slack/GitHub/Notion aren't auto-switched.
         if character == "`" {
             isInsideInlineCode.toggle()
@@ -599,22 +665,29 @@ public final class GlobalKeyMonitor {
 
         switch result {
         case .appended:
+            heldWordKeys.insert(keyCode)
+            if wordBuffer.count == 1, tapProxy != nil {
+                wordOwner = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            }
             onTypingStarted?()
             onCursorContextInvalidated?(.manualReset)
             emitBufferUpdateIfNeeded()
             return false
 
         case .deletedLastCharacter:
+            clearWordTracking()
             onCursorContextInvalidated?(.navigation)
             emitBufferUpdateIfNeeded()
             return false
 
         case .discarded(let reason):
+            clearWordTracking()
             onCursorContextInvalidated?(reason)
             emitBufferUpdateIfNeeded()
             return false
 
         case .committed(let word):
+            defer { clearWordTracking() }
             emitBufferUpdateIfNeeded()
             let boundary = BoundaryKeystroke(
                 keyCode: keyCode,

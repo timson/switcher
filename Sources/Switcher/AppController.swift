@@ -244,6 +244,7 @@ final class AppController: ObservableObject {
     private var dotfilesSyncTask: Task<Void, Never>?
     private var focusCheckWorkItem: DispatchWorkItem?
     private var focusCheckGeneration: UInt64 = 0
+    private var typedSinceFocusCheck = false
     private var isApplyingDotfilesImport = false
     private let logger = Logger(subsystem: "com.switcher.app", category: "Switcher")
     private var cancellables: Set<AnyCancellable> = []
@@ -1147,6 +1148,7 @@ final class AppController: ObservableObject {
         }
 
         keyMonitor.onTypingStarted = { [weak self] in
+            self?.typedSinceFocusCheck = true
             self?.microHUD.dismissImmediately()
         }
 
@@ -1328,11 +1330,12 @@ final class AppController: ObservableObject {
         focusCheckWorkItem?.cancel()
         focusCheckGeneration &+= 1
         let generation = focusCheckGeneration
+        typedSinceFocusCheck = false
         let inspector = focusInspector
 
         // Run Accessibility IPC off `@MainActor` on a dedicated serial queue with a 40ms AX timeout
         // so slow Electron/browser apps never block the main thread or CGEventTap.
-        let workItem = DispatchWorkItem { [weak self] in
+        let workItem = DispatchWorkItem { @Sendable [weak self] in
             let context = inspector.inspectFocusedContext()
             Task { @MainActor [weak self] in
                 guard let self, self.focusCheckGeneration == generation else { return }
@@ -1365,7 +1368,9 @@ final class AppController: ObservableObject {
         // shortcut or app activation (even if already inside the URL bar after a Russian search).
         // Mouse clicks inside an already-focused URL/Search bar keep the current layout so editing
         // a Russian query with the mouse never yanks the user back to EN.
-        if context.prefersEnglish
+        // A late focus response can still classify a field, but must not reset
+        // the word or layout once typing in that field has begun.
+        if context.prefersEnglish && !typedSinceFocusCheck
             && (!previous.prefersEnglish || trigger == .explicitShortcut || trigger == .appActivation) {
             if inputSources.currentLanguage != .english {
                 let prevLang = inputSources.currentLanguage
@@ -1385,7 +1390,7 @@ final class AppController: ObservableObject {
            !context.prefersEnglish,
            FocusContextInspector.isBrowser(bundleID: frontmostBundleID) {
             let inspector = focusInspector
-            let retryItem = DispatchWorkItem { [weak self] in
+            let retryItem = DispatchWorkItem { @Sendable [weak self] in
                 let retryContext = inspector.inspectFocusedContext()
                 Task { @MainActor [weak self] in
                     guard let self, self.focusCheckGeneration == generation else { return }
@@ -1414,6 +1419,7 @@ final class AppController: ObservableObject {
 
     private func syncFrontmostAppState() {
         keyMonitor.isProtectedApp = AppExclusionManager.isProtectedPasswordManager(bundleIdentifier: exclusions.frontmostBundleID)
+        keyMonitor.usesGravePrefix = exclusions.frontmostBundleID == "dev.herdr.app"
         let appName = exclusions.frontmostAppName
         if frontmostAppName != appName { frontmostAppName = appName }
 
@@ -1564,6 +1570,27 @@ final class AppController: ObservableObject {
             let convertedText = decision.winningCandidate?.resolvedReplacementText
                 ?? cachedMapper.project(committedWord.entries, to: targetLanguage)
             let originalText = committedWord.text
+
+            // Terminal and browser editors may expose no writable AX selection.
+            // Keep corrections inside this physical key event and preserve the
+            // original Space. Do not learn or arm undo from unverified delivery.
+            if keyMonitor.replaceAtCurrentSpace(
+                word: committedWord, replacement: convertedText, boundary: boundary,
+                bundleID: frontmostBundleID, selectLayout: {
+                    self.applyingCorrectionLayout = true
+                    defer { self.applyingCorrectionLayout = false }
+                    return self.inputSources.selectLanguage(targetLanguage, preferredSourceID: preferredID)
+                }
+            ) {
+                setStatusError(nil)
+                clearLastAutoCorrectionIfNeeded()
+                lastConvertibleWord = nil
+                editAnchor = nil
+                typingContext.clear()
+                recordLanguageForCurrentApp(targetLanguage)
+                showHUDIfEnabled(from: activeLanguage, to: targetLanguage)
+                return false
+            }
 
             // Two-Word Retroactive Healing: if the immediately preceding 1–2 char Space-delimited token was
             // mistyped in the same layout and projects to a standalone short word in `targetLanguage`
